@@ -184,7 +184,12 @@ function check(args) {
       encoding: 'utf8',
       // FORCE_COLOR (set by Playwright, some CI) wraps table cells in ANSI
       // codes; the judgement reads plain text only.
-      env: { ...process.env, WRANGLER_SEND_METRICS: 'false', FORCE_COLOR: '0' },
+      env: {
+        ...process.env,
+        WRANGLER_SEND_METRICS: 'false',
+        WRANGLER_WRITE_LOGS: 'false',
+        FORCE_COLOR: '0',
+      },
       // Wrangler's own errors (login, network) stay visible on stderr.
       stdio: ['ignore', 'pipe', 'inherit'],
       timeout: 120_000,

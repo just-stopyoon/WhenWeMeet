@@ -16,8 +16,10 @@ jobs:
     outputs:
       sha: ${{ steps.target.outputs.sha }}
     steps:
+      # main's code judges the target whatever branch the run was started on.
       - uses: actions/checkout@v6
         with:
+          ref: main
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:

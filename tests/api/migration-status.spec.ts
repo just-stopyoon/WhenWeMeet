@@ -260,6 +260,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     WRANGLER_SEND_METRICS: 'false',
+    WRANGLER_WRITE_LOGS: 'false',
   };
   for (const key of Object.keys(env))
     if (key.startsWith('CLOUDFLARE_')) delete env[key];

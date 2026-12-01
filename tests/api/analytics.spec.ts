@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -56,12 +56,48 @@ async function freePort() {
   return port;
 }
 
+// Same shape as scripts/test-server.mjs stopChild: the group may already be
+// gone (ESRCH), and a Wrangler that ignores SIGTERM gets SIGKILL after 8s.
+async function stop(child: ChildProcess, exited: Promise<unknown>) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+    return;
+  const kill = (signal: NodeJS.Signals) => {
+    try {
+      process.kill(-child.pid!, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  };
+  kill('SIGTERM');
+  const timer = new AbortController();
+  const ended = await Promise.race([
+    exited.then(() => true),
+    delay(8_000, false, { signal: timer.signal }).catch(() => true),
+  ]);
+  timer.abort();
+  if (!ended) {
+    kill('SIGKILL');
+    await exited;
+  }
+}
+
 // Serves the build the test server just made (dist/) with a second local
 // Wrangler whose upstream is the production host, so the real app/layout.tsx
 // renders as on whenmeet.net. Local only: no Cloudflare account, own D1 dir.
 async function servedAsProduction(paths: string[]) {
   const temporary = await mkdtemp(join(tmpdir(), 'whenwemeet-ga4-'));
   const port = await freePort();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    BROWSER: 'none',
+    WRANGLER_SEND_METRICS: 'false',
+    WRANGLER_WRITE_LOGS: 'false',
+    WRANGLER_LOG_PATH: join(temporary, 'logs'),
+    WRANGLER_REGISTRY_PATH: join(temporary, 'registry'),
+    MINIFLARE_REGISTRY_PATH: join(temporary, 'registry'),
+  };
+  for (const key of Object.keys(env))
+    if (key.startsWith('CLOUDFLARE_')) delete env[key];
   const child = spawn(
     process.execPath,
     [
@@ -85,15 +121,7 @@ async function servedAsProduction(paths: string[]) {
     {
       detached: true,
       stdio: 'ignore',
-      env: {
-        ...process.env,
-        BROWSER: 'none',
-        WRANGLER_SEND_METRICS: 'false',
-        WRANGLER_WRITE_LOGS: 'false',
-        WRANGLER_LOG_PATH: join(temporary, 'logs'),
-        WRANGLER_REGISTRY_PATH: join(temporary, 'registry'),
-        MINIFLARE_REGISTRY_PATH: join(temporary, 'registry'),
-      },
+      env,
     },
   );
   const exited = once(child, 'exit');
@@ -116,11 +144,11 @@ async function servedAsProduction(paths: string[]) {
     }
     return pages;
   } finally {
-    if (child.exitCode === null) {
-      process.kill(-child.pid!, 'SIGTERM');
-      await exited;
+    try {
+      await stop(child, exited);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
     }
-    await rm(temporary, { recursive: true, force: true });
   }
 }
 

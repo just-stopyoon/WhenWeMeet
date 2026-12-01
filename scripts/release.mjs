@@ -2,8 +2,9 @@
 // The Deploy and Migrate workflows stay thin and call this file; the order
 // lives here so a fake command runner can test it.
 //
-// Root commands (GitHub Actions, after `npm ci`; deploy/migrate also after
-// `npm run build`, which writes dist/server/wrangler.json):
+// Root commands (GitHub Actions). gate-deploy/gate-migrate use Node built-ins
+// only (no `npm ci`, no build in the workflows' target job); deploy/migrate run
+// after `npm ci` and `npm run build`, which writes dist/server/wrangler.json:
 //   node scripts/release.mjs gate-deploy     GITHUB_EVENT_PATH -> sha=<sha> in GITHUB_OUTPUT
 //   node scripts/release.mjs gate-migrate    GITHUB_REF, GH_TOKEN -> sha=<sha> in GITHUB_OUTPUT
 //   node scripts/release.mjs deploy <sha>    GH_TOKEN, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
@@ -294,7 +295,12 @@ function realRun(command, args) {
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, WRANGLER_SEND_METRICS: 'false', FORCE_COLOR: '0' },
+    env: {
+      ...process.env,
+      WRANGLER_SEND_METRICS: 'false',
+      WRANGLER_WRITE_LOGS: 'false',
+      FORCE_COLOR: '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
     // Well inside the job's 30 minutes, so cleanup still runs on a hang.

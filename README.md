@@ -239,7 +239,7 @@ GitHub Actions의 `Migrate` workflow(`.github/workflows/migrate.yml`, `workflow_
 
 ### 스크립트 실행 계약
 
-모두 저장소 루트에서 실행합니다. `migration-status.mjs`와 `release.mjs deploy`·`migrate`는 `npm ci`·`npm run build`로 만든 `dist/server/wrangler.json`을 설정으로 읽고(설정 파일을 인자로 바꾸지 않음) 저장소에 있는 Wrangler(`node_modules/wrangler`)를 씁니다. `release.mjs gate-deploy`·`gate-migrate`는 빌드와 Wrangler 없이 Node만으로 돕니다(workflow의 `target` job에는 `npm ci`·`npm run build`가 없습니다).
+모두 저장소 루트에서 실행합니다. `migration-status.mjs`와 `release.mjs deploy`·`migrate`는 `npm ci`·`npm run build`로 만든 `dist/server/wrangler.json`을 설정으로 읽고(설정 파일을 인자로 바꾸지 않음) 저장소에 있는 Wrangler(`node_modules/wrangler`)를 씁니다. `release.mjs gate-deploy`·`gate-migrate`는 빌드와 Wrangler 없이 Node만으로 돕니다(workflow의 `target` job에는 `npm ci`·`npm run build`가 없습니다). `Migrate`의 `target` job은 실행할 때 고른 브랜치와 관계없이 `main`의 코드로 판정합니다.
 
 | 명령                                                           | 위치                                    | 자격 증명                                                                       | 출력·종료 코드                                                                                                                                                        |
 | -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
