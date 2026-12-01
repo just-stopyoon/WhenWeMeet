@@ -1,5 +1,48 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-02 Cloudflare 직접 배포(PR 1): Workers 설정·마이그레이션 판정·배포 workflow·GA4·문서
+
+이슈 #22(상위 이슈 #20, 티켓 T1–T5, PR 하나). 시작 커밋 `d920eb6`에서 만든 `chore/cloudflare-deploy` 브랜치의 마지막 코드 커밋 `e1f49a3`(T4 리뷰 반영)을 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. T5는 문서(`README.md`·`AGENTS.md`·`VERCEL.md`·`docs/runbook/server-migration.md`·이 절)만 바꿔 코드가 `e1f49a3`과 같으므로 전체 검증을 다시 돌리지 않았습니다. 티켓별 기록과 로그는 `.utmp/ticket-22-T1-summary.md`–`.utmp/ticket-22-T5-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과이며 원격 CI·운영 Cloudflare(D1·R2·Worker)·커스텀 도메인·GA4 수신·실제 배포 검증이 아닙니다. 운영 Cloudflare 계정·원격 D1·R2에 닿는 명령은 실행하지 않았습니다.
+
+### 실행한 검사
+
+| 조건                                    | 명령                                                                                                                   | 결과                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. 전체 검증(티켓마다)                  | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`verify.py`)                                            | 모두 `VERIFY result=PASS scope=all checks=3 failed=0`. T1 `fcb0966`: 단위 144개·Playwright 255개 통과. T2 `b6addcf`: 144개·259개. T3 `35e30a5`: 144개·274개. T4 `e1f49a3`(최종 코드): 단위 152개·Playwright 277개 통과(7.6분), 실패·건너뜀 0                                                                                                              |
+| 2. Workers 설정(T1, 시험 지점 6)        | `tests/api/build-config.spec.ts`                                                                                       | 빌드한 `dist/server/wrangler.json`에 D1 `DB`/`whenwemeet-db`/ID, `migrations_dir`(상대 경로), route `whenmeet.net` 커스텀 도메인, `workers_dev: false`, `account_id` 없음, `dist/.openai` 없음. 변형(`workers_dev` 줄 삭제·값 변경, `account_id` 추가, `migrations_dir` 절대 경로) 모두 exit 1                                                            |
+| 3. 마이그레이션 판정(T2, 시험 지점 2·3) | `tests/api/migration-status.spec.ts`                                                                                   | 실측 출력 3종(남음 전부·마지막 하나·없음)과 이상 입력이 계약대로 none/pending/unknown. 진입점을 임시 로컬 D1에서 0개 → 일부 → 전부 → 재실행으로 불러 `pending …`(2) → `pending 0002_…`(2) → `none`(0) → `none`(0). 판정의 표 검사를 끈 변형·틀린 진입 인자 exit 1                                                                                         |
+| 4. 배포 순서(T3, 시험 지점 4)           | `tests/api/release.spec.ts`(가짜 명령 실행기 15개)                                                                     | 정상 migrate 순서·업로드 확인 실패 → 적용·배포 0회·적용 실패 → 배포 0회·자동 배포의 "남음" 멈춤·대상 판정(PR·다른 브랜치·취소·실패·다른 저장소 건너뜀). 첫 커밋 변형 4개 모두 exit 1, 리뷰 반영 변형 16회(r01–r16) 중 15회 exit 1. 살아남은 r02는 시험 오류였고 고친 뒤 같은 변형 r16이 exit 1                                                            |
+| 5. workflow YAML(T3)                    | `actionlint .github/workflows/deploy.yml .github/workflows/migrate.yml .github/workflows/test.yml`                     | exit 0. 틀린 YAML(`needs: targets`) exit 1                                                                                                                                                                                                                                                                                                                |
+| 6. GA4(T4)                              | `tests/analytics.test.ts`, `tests/api/analytics.spec.ts`                                                               | 운영 호스트 판정 21건, 이벤트 7종·값 미전송·응답 본문 보존, 테스트 서버 HTML 태그 0개, `--local-upstream whenmeet.net` 로컬 Wrangler의 실제 `/` 문서 머리에 로더·설정 각 1개. 변형(workers.dev 허용, 설정 두 번, 원본 본문 읽기, 테스트 서버 `--local-upstream` 삭제, 값 누출, `error` 조건 삭제, 주소에 쿼리, layout 4종 등) 모두 exit 1                 |
+| 7. 문서 대조(T5)                        | `.utmp/ticket-22-T5/check_docs.py --added-from e1f49a3 README.md AGENTS.md VERCEL.md docs/runbook/server-migration.md` | exit 0. 새로 쓴 줄의 파일 경로·npm 스크립트·`node scripts/…` 명령·`npx wrangler` 하위 명령과 옵션(로컬 `--help`로 확인)·`release:`/`migration-status:` 로그 줄·workflow 이름·앱 테이블 7개 목록을 실제 파일과 대조. 틀린 경로 하나(`app/api/meeting/routes.ts`) exit 1, 틀린 옵션·로그 줄·테이블 이름·마이그레이션 파일 이름·`~` 두 개 변형도 각각 exit 1 |
+| 8. runbook 확인 SQL(T5)                 | runbook의 `d1_migrations` 조회와 앱 테이블 7개 행 수 조회를 `--remote` 대신 임시 로컬 D1로 실행                        | 마이그레이션 적용 뒤 `0000`–`0002` 세 이름, 7개 모두 0. 대조로 `accounts`에 1행을 넣으면 `accounts` 1                                                                                                                                                                                                                                                     |
+| 9. 공백                                 | `git diff --check`, 새 파일은 stage 뒤 `git diff --cached --check`                                                     | 모두 통과                                                                                                                                                                                                                                                                                                                                                 |
+
+### 일회 실측
+
+- T1: 빌드 설정 위치는 `dist/server/wrangler.json`이고, `@cloudflare/vite-plugin` 1.70.1이 `migrations_dir`를 `../../drizzle`로 다시 씁니다. Sites 플러그인을 빼자 `dist/.openai`가 사라졌습니다.
+- T2: Wrangler 4.166.0의 `d1 migrations list`는 남음이면 `Migrations to be applied:`와 `Name` 표, 없음이면 `✅ No migrations to apply!` 한 줄이었고, 재실행 출력은 바이트까지 같았습니다. `FORCE_COLOR`가 켜진 환경에서는 표가 색 코드로 감싸져서 진입점이 `FORCE_COLOR=0`을 줍니다.
+- T3: 실행기만 로컬로 바꾼 실제 Wrangler 관측에서 빈 D1 자동 배포는 `release: stopped: migrations pending (…); run the migrate workflow`로 멈췄고, migrate는 239바이트 백업 → 업로드 크기 확인 → `--force` 적용 → `migration-status: none` → `--dry-run` 배포 순서였습니다. 재실행은 배포만 했습니다.
+- T4: 커스텀 도메인 route 때문에 로컬 Wrangler가 Worker 안의 Host와 요청 URL을 늘 `whenmeet.net`으로 바꿨습니다. `--local-upstream`을 주면 로컬 주소가 유지되어, 테스트 서버와 `npm run start`에 넣었습니다(감독 결정 2026-12-02).
+
+### 받아들인 점
+
+- GA4 태그는 루트 layout에 있어 운영 호스트의 404 HTML에도 들어갑니다(옛 게이트웨이는 GET `/` 성공 응답에만). `README.md` "GA4"에 적었습니다.
+- 데이터는 [새로 시작]으로 정해(2026-12-02 사용자 결정) runbook의 [이전] 데이터 넣기 절차를 쓰지 않았습니다.
+
+### 미검증
+
+- 원격 CI(PR `Tests`)는 이 절을 쓸 때 돌리지 않았습니다.
+- 운영 배포: 첫 자동 배포의 예상된 멈춤, Migrate 실행(원격 `d1 export`·R2 업로드·다시 받기 확인·원격 적용·`--remote` 판정), 커스텀 도메인 연결과 `*.workers.dev` 꺼짐.
+- `workflow_run` 실물: 병합 직후 첫 자동 배포가 성공한 `Tests` 실행의 SHA로 checkout하는지. `gh api` 응답 실물(branches·runs).
+- `concurrency` 실물: 두 workflow의 줄 서기·대기 실행 대체, `workflow_dispatch` 협업자 실행.
+- 토큰 권한: Workers·D1·R2 편집만 가진 토큰으로 커스텀 도메인 배포가 되는지.
+- 운영 Host: 운영 Worker가 보는 Host가 `whenmeet.net`이라 GA4 태그가 들어가는지, GA4 실시간 수신.
+- 알림 수신: 새 도메인에서의 구독·잠금 화면 알림.
+- runbook의 운영 명령(Time Travel `info`·`restore`, `rollback`, `deployments list`, 원격 `d1 execute`, `r2 object get`): 로컬 `--help`로 하위 명령·옵션만 확인했고 실행하지 않았습니다.
+- 명령 하나가 10분 제한을 넘는 경우의 `release.mjs` 동작.
+- 사람 확인 ①–⑥(`docs/runbook/server-migration.md` "사람 확인")은 이전 작업 뒤 별도 절로 남깁니다.
+
 ## 2026-11-21 알림(Web Push): 내 차례 알림·구독 저장·service worker·알림 화면
 
 이슈 #14(티켓 T1–T5, PR 하나). 시작 커밋 `2643cce`에서 만든 `feature/push-notifications` 브랜치의 마지막 코드 커밋 `3bc8af8`(최종 리뷰 반영 `6bb055d`·`221f2f1`, 재검수 반영 `3bc8af8`)을 macOS, Node 24.3.0, Playwright 1.63.0, Chromium 153.0.8010.12에서 확인했습니다. 티켓별 기록과 로그는 `.utmp/ticket-14-T1-summary.md`–`.utmp/ticket-14-T5-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과이며 원격 CI·Vercel 게이트웨이·실제 배포·실제 푸시 수신 검증이 아닙니다.

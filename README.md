@@ -15,6 +15,17 @@ npm run dev
 
 이 PC에서는 `start-local.ps1`로도 실행할 수 있습니다. 실행 중인 서버가 있으면 기존 주소를 사용하세요.
 
+빌드한 Worker를 로컬 Wrangler로 띄우려면 다음을 실행합니다. 배포가 아니며 로컬 D1(`.wrangler` 아래)을 씁니다. 로컬 D1 준비는 아래 "계정과 디자인 변경"의 마이그레이션 명령을 봅니다.
+
+```sh
+npm run build
+npm run start
+```
+
+기본 주소: http://127.0.0.1:8787
+
+`npm run start`는 `wrangler dev --config dist/server/wrangler.json --local-upstream 127.0.0.1:8787`입니다. 빌드 설정에 운영 도메인 `whenmeet.net`의 커스텀 도메인 route가 있어서, 이 옵션이 없으면 로컬 Wrangler가 요청의 Host를 `whenmeet.net`으로 바꿉니다. 그러면 로컬 방문도 운영으로 판정되어 GA4 태그가 들어갑니다(아래 "GA4"). 테스트 서버도 같은 이유로 `--local-upstream`을 씁니다(아래 "자동 테스트").
+
 ## 체험 순서
 
 1. 회원가입에서 고유한 아이디, 닉네임(중복 가능), 숫자 4자리 비밀번호를 입력합니다. 이후에는 아이디와 비밀번호로 로그인합니다.
@@ -124,7 +135,13 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 - `lib/meeting-contract.ts`: 화면·서버·테스트가 공유하는 액션별 요청과 응답 타입
 - `app/globals.css`: 디자인 토큰과 모바일 스타일
 - `lib/meeting.ts`: 데이터 모델·날짜/지역 집계
-- `app/layout.tsx`: 한국어 문서·메타데이터
+- `app/layout.tsx`: 한국어 문서·메타데이터, 요청 Host에 따른 GA4 태그 삽입
+- `lib/analytics.ts`: GA4 측정 ID, 운영 호스트 판정(`analyticsEnabled`), 이벤트 스크립트
+- `components/analytics-tag.ts`: 문서 머리에 넣는 GA4 태그 두 개(운영 호스트일 때만)
+- `scripts/migration-status.mjs`: 운영·로컬 D1의 미적용 마이그레이션 판정(아래 "배포와 마이그레이션")
+- `scripts/release.mjs`: Deploy·Migrate workflow의 대상 판정과 배포·migrate 순서
+- `.github/workflows/deploy.yml`·`migrate.yml`: 자동 배포와 손으로 실행하는 migrate
+- `docs/runbook/server-migration.md`: Cloudflare 이전의 사람 작업 순서와 멈춤·복구 절차
 - `public/manifest.webmanifest`: 홈 화면 앱 정보(이름·시작 주소·standalone·색·아이콘 목록)
 - `public/icons/`: 홈 화면 아이콘(`icon-192.png`·`icon-512.png`·`icon-maskable-512.png`·`apple-touch-icon.png`). `app-logo.png`의 흰 여백을 잘라 파란 배경을 가장자리까지 채운 그림
 
@@ -161,7 +178,7 @@ npm run test:e2e
 | `npm run lint`       | `oxlint app api components hooks lib`: 앱·게이트웨이·화면·훅·공통 로직 |
 | `npm run lint:tests` | `oxlint tests`: 테스트 코드                                            |
 | `npm run lint:all`   | `oxlint .`: 위 범위와 스크립트·설정 파일을 포함한 저장소 전체          |
-| `npm test`           | Node 내장 러너의 단위 테스트 135개                                     |
+| `npm test`           | Node 내장 러너의 단위 테스트 152개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
 | `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
@@ -172,19 +189,97 @@ npm run test:e2e
 
 `test:api`의 `webapp.spec.ts`는 테스트 서버의 HTML `<head>`가 가리키는 앱 정보·아이콘과 실제 응답(PNG 크기 포함)을 대조합니다. `gateway.spec.ts`는 전역 `fetch`를 가짜로 바꿔 네트워크 없이 `api/gateway.js`의 `proxy()`를 부르고, `vercel.json`의 새 rewrite 다섯 쌍과 게이트웨이 허용 경로가 맞는지 검사합니다. 실제 Vercel 배포를 대신하지 않습니다.
 
+배포 관련 검사는 원격 Cloudflare에 닿지 않습니다. `build-config.spec.ts`는 빌드한 `dist/server/wrangler.json`의 D1·route·`workers_dev`를, `migration-status.spec.ts`는 판정 함수와 임시 로컬 D1에서의 진입점을, `release.spec.ts`는 가짜 명령 실행기로 배포·migrate 순서와 workflow 대상 판정을 검사합니다. GA4는 `tests/analytics.test.ts`(호스트 판정·이벤트 스크립트)와 `tests/api/analytics.spec.ts`(테스트 서버 HTML에 태그 0개, `--local-upstream whenmeet.net`으로 따로 띄운 로컬 Wrangler의 문서 머리에 1개)가 봅니다.
+
 알림 검사는 단위(`tests/web-push.test.ts`·`push-notices.test.ts`·`push-store.test.ts`·`push-dispatch.test.ts`), API(`tests/api/push.spec.ts`·`push-dispatch.spec.ts`·`service-worker.spec.ts`), 브라우저(`tests/e2e/push-ui.spec.ts`·`service-worker.spec.ts`·`room-entry.spec.ts`)에 있습니다. 테스트 서버는 발송 차단 설정(`WHENWEMEET_PUSH_SEND_BLOCKED`)으로 떠서 실제 푸시 서비스로 요청을 보내지 않고, 서명·암호화를 마친 시도마다 호스트 종류만 담은 `WEB_PUSH_BLOCKED_ATTEMPT` 한 줄을 `test-artifacts/server.log`에 남깁니다. 헤드리스 Chromium은 알림 권한이 늘 거절이고 실제 구독이 실패하므로, `push-ui.spec.ts`는 페이지 시작 전 스크립트로 `Notification.permission`·`PushManager`·service worker 등록을 모의로 바꾸고 서버는 실제 API/D1과 그 파일의 전용 계정을 씁니다. 공유 계정 3개에는 구독을 등록하지 않습니다.
 
-API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mjs`를 실행합니다. 앱을 빌드한 뒤 **127.0.0.1:4317**에서 로컬 Wrangler를 시작하고, 실행마다 만든 OS 임시 디렉터리에 D1을 저장합니다. 포트가 사용 중이면 실패하며 기존 서버를 재사용하거나 종료하지 않습니다. 실행기 자식의 준비 신호와 `/api/meeting` 응답을 확인한 후 테스트를 시작합니다. 정상 종료·테스트 실패·Ctrl+C에서는 해당 프로세스와 임시 D1을 정리합니다. 평소 쓰는 `.wrangler/`와 개발 서버는 유지합니다. macOS와 Ubuntu에서 사용하는 프로세스 종료 방식입니다.
+API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mjs`를 실행합니다. 앱을 빌드한 뒤 **127.0.0.1:4317**에서 로컬 Wrangler를 `--local-upstream 127.0.0.1:4317`로 시작하고(Host가 운영 도메인으로 바뀌지 않게, 위 "실행"), 실행마다 만든 OS 임시 디렉터리에 D1을 저장합니다. 포트가 사용 중이면 실패하며 기존 서버를 재사용하거나 종료하지 않습니다. 실행기 자식의 준비 신호와 `/api/meeting` 응답을 확인한 후 테스트를 시작합니다. 정상 종료·테스트 실패·Ctrl+C에서는 해당 프로세스와 임시 D1을 정리합니다. 평소 쓰는 `.wrangler/`와 개발 서버는 유지합니다. macOS와 Ubuntu에서 사용하는 프로세스 종료 방식입니다.
 
 처음에는 단일 워커·자동 재시도 없이 실행합니다. 프로젝트별 계정 3개를 재사용하고 테스트별로 새 방을 만듭니다. 로그인·로그아웃 검사는 별도 세션을 사용합니다. 재사용용 `storageState` 파일은 만들지 않습니다. 실패 trace에는 임시 테스트 PIN·세션 쿠키가 포함될 수 있으며, 해당 계정과 세션은 실행 종료 시 임시 D1과 함께 삭제됩니다. 운영 계정·Cloudflare 토큰·운영 DB는 사용하지 않고 제품의 인증·요청 제한을 그대로 적용합니다.
 
 실패 시 `test-artifacts/server.log`, `test-results/`의 스크린샷·trace, `playwright-report/`의 HTML 보고서를 확인합니다. `npx playwright show-report`로 마지막 보고서를 열 수 있습니다. 결과물은 Git에서 제외됩니다. 테스트가 성공해도 서버 로그와 JSON 결과는 남으며 다음 실행에서 덮어씁니다.
 
-`.github/workflows/test.yml`은 PR 및 `main` 푸시에서 타입 검사·`npm run lint:all`·전체 테스트를 실행하고, 실패 자료를 7일간 보관합니다. 새 커밋은 같은 PR/브랜치의 이전 실행을 취소합니다. 테스트를 생성하는 작업이며 배포는 실행하지 않습니다.
+`.github/workflows/test.yml`은 PR 및 `main` 푸시에서 타입 검사·`npm run lint:all`·전체 테스트를 실행하고, 실패 자료를 7일간 보관합니다. 새 커밋은 같은 PR/브랜치의 이전 실행을 취소합니다. 이 workflow는 배포하지 않습니다. `main` push의 `Tests`가 성공하면 `Deploy` workflow가 이어서 돕니다(아래 "배포와 마이그레이션").
 
 부분 린트는 변경 범위를 빠르게 확인할 때 사용하고, 최종 검증에서는 스크립트·설정까지 포함하는 `npm run lint:all`을 실행합니다. 빌드·테스트 결과물과 로컬 도구 상태는 `.oxlintrc.json`에서 제외합니다. 시트 입력의 기존 `autoFocus`를 보존하기 위해 `meeting-sheets.tsx`에만 `no-autofocus` 예외를 적용하며, 실제 포커스는 페이지의 dialog 열림 처리와 브라우저 회귀 검사로 확인합니다.
 
 실제 실행 결과와 미검증 범위는 `VALIDATION.md`에 기록합니다. 복귀 이벤트를 합성한 검사는 실제 OS의 백그라운드 타이머 제한 검증과 구분합니다. 로컬 결과를 원격 CI·운영 DB·Vercel 게이트웨이·GA4·실제 배포 검증으로 간주하지 않습니다.
+
+## 배포와 마이그레이션
+
+원본 앱과 D1은 저장소 소유자의 Cloudflare 계정에서 Worker `when-shall-we-meet`과 D1 `whenwemeet-db`(바인딩 `DB`)로 돕니다. 주소는 커스텀 도메인 `whenmeet.net` 하나이고 `*.workers.dev`는 끕니다(`vite.config.ts`의 `routes`·`workers_dev`). D1 ID는 비밀이 아니라 `vite.config.ts`에 있고, 계정 ID와 API 토큰은 저장소 Actions secrets `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID`에만 둡니다. 저장소에 `deploy` npm 스크립트는 없고, 배포는 아래 두 workflow만 합니다. 이전 작업의 사람 순서·멈춤·복구는 `docs/runbook/server-migration.md`를 봅니다.
+
+### 배포
+
+1. PR을 `main`에 병합하면 `main` push의 `Tests` workflow가 돕니다.
+2. 그 실행이 성공하면 `Deploy` workflow(`.github/workflows/deploy.yml`, `workflow_run`)가 그 실행이 검사한 커밋 하나를 checkout·빌드해 배포합니다. Worker 버전 메시지에 그 커밋 SHA가 남습니다. PR 실행·다른 브랜치·취소·실패한 `Tests`는 원격에 닿기 전에 건너뜁니다.
+3. 배포 직전에 미적용 마이그레이션을 판정합니다. 남은 것이 있으면 배포하지 않고 `release: stopped: migrations pending (…); run the migrate workflow`로 실패합니다. 이때 사람이 Migrate를 실행합니다.
+
+### migrate
+
+GitHub Actions의 `Migrate` workflow(`.github/workflows/migrate.yml`, `workflow_dispatch`)를 `main`에서 손으로 실행합니다. 대상은 실행 시점의 `main` 최신 커밋이고, 그 커밋의 `main` push `Tests`가 성공했을 때만 진행합니다. 순서는 다음과 같습니다.
+
+1. 판정이 "남음"이면 운영 D1 전체를 내보내 R2 비공개 버킷 `whenwemeet-backup`의 `migrate/<UTC 시각>-<SHA>.sql`에 올리고, 다시 받아 크기가 같은지 확인합니다(`release: backup <버킷>/<키> <N> bytes confirmed`). 확인되지 않으면 적용하지 않습니다.
+2. `wrangler d1 migrations apply`로 적용하고 다시 판정해 "남은 것 없음"을 확인합니다.
+3. 배포합니다(`release: deployed <SHA>`). 처음부터 "남은 것 없음"이면 백업·적용 없이 배포만 합니다. "판정 불가"면 멈춥니다.
+
+백업 내용·내보내기 출력은 로그에 찍지 않고 artifact로 올리지 않으며, runner의 임시 파일은 성공·실패와 관계없이 지웁니다. R2 백업은 버킷 수명 규칙으로 90일 뒤 지워집니다.
+
+두 workflow의 배포 job은 같은 `concurrency` 그룹(`cloudflare-release`, 취소 없음)에서 줄을 섭니다. 줄을 얻은 뒤 `main` 최신 SHA를 다시 읽어 대상과 다르면 `release: stopped: main has moved past the target; the newer commit deploys itself`로 멈춥니다. 더 새 커밋이 스스로 배포되기 때문입니다.
+
+### 마이그레이션 호환 조건
+
+마이그레이션은 이전 Worker가 그대로 돌 수 있는 **추가만** 합니다: 새 테이블, 새 인덱스, NULL을 허용하는 새 열. migrate는 적용과 배포 사이에 이전 Worker가 새 스키마로 응답하는 순간이 있고, 배포가 실패하면 그 상태로 남기 때문입니다. 지금의 `drizzle/0000`–`0002`는 모두 `CREATE … IF NOT EXISTS`입니다. 열 삭제·이름 변경·NOT NULL 열 추가처럼 이 조건을 어기는 변경은 이 흐름으로 내보내지 않고 따로 계획을 세웁니다. `CREATE TABLE IF NOT EXISTS`만으로 기존 테이블의 스키마는 바뀌지 않습니다.
+
+### 되돌리기
+
+- 코드: `npx wrangler rollback --config dist/server/wrangler.json --message "<이유>"`로 이전 Worker 버전으로 되돌린 뒤 revert PR을 병합합니다. 첫 배포에는 되돌릴 이전 버전이 없습니다.
+- DB: D1 Time Travel(최근 30일)이나 R2 백업으로 되돌립니다. 되돌리기 전에 지금 시점의 bookmark를 먼저 기록해 손실 범위를 남깁니다. 명령은 runbook "실패 시 복구"를 봅니다.
+- 이 명령들은 운영 계정에 닿습니다. 저장소 루트에서 `npm ci`·`npm run build` 뒤 사람이 직접 실행합니다.
+
+### 스크립트 실행 계약
+
+두 스크립트 모두 저장소 루트에서 `npm run build`로 만든 `dist/server/wrangler.json`을 설정으로 읽고, 설정 파일을 인자로 바꾸지 않습니다. 저장소에 있는 Wrangler(`node_modules/wrangler`)를 씁니다.
+
+| 명령                                                           | 위치                                    | 자격 증명                                                                       | 출력·종료 코드                                                                                                                                                        |
+| -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node scripts/migration-status.mjs --remote`                   | 운영 D1                                 | 필요(`CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID` 또는 `wrangler login`)      | 한 줄. `migration-status: none`(0), `migration-status: pending <파일> …`(2), `migration-status: unknown <이유>`(1)                                                    |
+| `node scripts/migration-status.mjs --local --persist-to <dir>` | `<dir>`의 로컬 D1                       | 필요 없음                                                                       | 위와 같음                                                                                                                                                             |
+| `node scripts/release.mjs gate-deploy`                         | Actions `Deploy`의 `target` job         | 없음(`GITHUB_REPOSITORY`·`GITHUB_EVENT_PATH`·`GITHUB_OUTPUT`)                   | 대상이면 `GITHUB_OUTPUT`에 `sha=<SHA>`와 `release: target <SHA>`, 아니면 `release: skip: <이유>`. 둘 다 0. 이벤트 파일·환경 변수 오류는 `release: stopped: <이유>`(1) |
+| `node scripts/release.mjs gate-migrate`                        | Actions `Migrate`의 `target` job        | `GH_TOKEN`(Actions 기본 토큰), `GITHUB_REF`·`GITHUB_REPOSITORY`·`GITHUB_OUTPUT` | `release: target <SHA>`(0) 또는 `release: stopped: <이유>`(1)                                                                                                         |
+| `node scripts/release.mjs deploy <sha>`                        | Actions `Deploy`의 `deploy` job, 운영   | `GH_TOKEN`·`CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID`, `GITHUB_REPOSITORY`  | `release: deployed <SHA>`(0) 또는 `release: stopped: <이유>`(1)                                                                                                       |
+| `node scripts/release.mjs migrate <sha>`                       | Actions `Migrate`의 `migrate` job, 운영 | 위와 같음                                                                       | 위와 같음                                                                                                                                                             |
+
+- `migration-status.mjs`: `--remote` 또는 `--local --persist-to <dir>`만 받습니다. 다른 조합이나 비었거나 `-`로 시작하는 `<dir>`이면 Wrangler를 부르지 않고 `migration-status: unknown use --remote or --local --persist-to <dir>`(1)입니다. 빌드 설정을 못 읽으면 `unknown cannot read dist/server/wrangler.json migrations (run npm run build)`입니다. 저장소 쪽 목록은 빌드 설정의 바인딩 `DB` `migrations_dir`(`drizzle/`)의 `*.sql`입니다. `--remote`는 운영 D1에 처음 실행할 때 `d1_migrations` 표를 만듭니다. 출력 줄에는 파일 이름만 들어가고 DB 내용은 없습니다.
+- `release.mjs`: 로컬 옵션이 없고 원격에만 닿으므로 Actions 밖에서 실행하지 않습니다. `RUNNER_TEMP`가 있으면 그 아래에 임시 폴더를 만듭니다. 판정은 `migration-status.mjs --remote`를 자식 프로세스로 불러 그 한 줄과 종료 코드가 함께 맞을 때만 믿고, 그 밖은 판정 불가로 봅니다. 멈춤 이유와 다시 시작 방법은 runbook "멈춘 위치와 다시 시작"에 있습니다.
+
+## GA4
+
+운영 도메인에서만 측정 ID `G-R553VVDCZ4`의 Google tag를 문서 머리에 한 번 넣습니다. 요청의 Host가 `whenmeet.net`(대소문자 무관, 포트 허용)일 때만 루트 layout(`app/layout.tsx`)이 태그를 넣고, 그 밖의 호스트(localhost·127.0.0.1·`*.workers.dev`·`www.whenmeet.net`, 로컬 Wrangler·테스트 서버)에는 넣지 않습니다. 루트 layout이라 운영 호스트의 모든 앱 HTML에 들어가며, 404 HTML도 `page_location` `/`의 방문으로 잡힙니다(옛 게이트웨이는 GET `/`의 성공 응답에만 넣었습니다). 전환 전까지 옛 Vercel 주소에서는 게이트웨이가 같은 태그를 넣습니다(`VERCEL.md`). 한 HTML에 두 번 들어가는 경우는 없습니다.
+
+앱의 동일 출처 `/api/meeting` POST 응답이 성공(ok)하고, 본문에 `error`가 없고 room을 반환한 경우에만 다음 맞춤 이벤트를 전송합니다. 응답 본문은 복제본으로 읽어 원래 fetch 응답을 그대로 앱에 전달하며, 분석 오류는 앱 동작에 영향을 주지 않습니다.
+
+| 이벤트                       | 기록 시점                                                   |
+| ---------------------------- | ----------------------------------------------------------- |
+| `meeting_created`            | 모임 생성 성공                                              |
+| `meeting_joined`             | 초대 코드로 입장 성공 (기존 멤버 재입장 포함)               |
+| `availability_submitted`     | 가능 일정 제출 성공 (수정 제출 포함)                        |
+| `meeting_date_confirmed`     | 방장이 날짜 선택 완료 (참석 재확인이 필요한 수동 선택 포함) |
+| `region_vote_submitted`      | 지역 투표 제출 성공 (수정·재투표 포함)                      |
+| `meeting_location_confirmed` | 마지막 지역 투표 또는 무작위 선택으로 최종 지역 확정        |
+| `place_link_added`           | 음식점·카페 링크 추가 성공                                  |
+
+마지막 지역 투표는 `region_vote_submitted`와 `meeting_location_confirmed` 두 개, 무작위 확정은 `meeting_location_confirmed` 하나를 보냅니다. 이벤트에는 사용자 정의 매개변수를 보내지 않습니다. 이벤트 횟수는 고유 모임 수나 고유 인원 수가 아닙니다. 새로고침, 정기 조회, 로그인 및 실패한 제출은 위 이벤트를 발생시키지 않습니다. 서버 응답을 브라우저에서 관찰하는 방식이므로 추적 차단·탭 종료 등에 따른 누락이 가능하며 DB 통계의 대체 수단이 아닙니다. 멤버 강퇴·탈퇴로 자동 확정되는 지역은 이 이벤트 범위에서 제외합니다.
+
+개인정보 규칙:
+
+- 분석 주소는 현재 도메인의 `/`로 고정해 `join` 초대 코드를 제외합니다. 유입 주소도 도메인만 전달하고 제목은 `언제 만날래`로 고정합니다.
+- 초대 코드·닉네임·PIN·방 이름·계정 ID를 분석 이벤트로 전송하지 않습니다.
+- Google Signals와 광고 개인화 신호는 비활성화합니다.
+
+GA4 관리 화면에 같은 이름의 파생 이벤트를 추가로 만들 필요는 없습니다. 배포 후 실제 동작을 하면 실시간 보고서에 방문과 이벤트가 수신됩니다. 일반 이벤트 보고서 반영에는 시간이 걸릴 수 있고, 브라우저 추적 차단으로 방문이 수집되지 않을 수 있습니다. GA4 웹 스트림의 향상된 측정에서 불필요한 양식 상호작용 수집을 끄고, 데이터 수정에서 `join` 쿼리 매개변수 삭제도 설정하는 것을 권장합니다.
+
+이벤트·삽입 조건을 바꾸면 이 절과 `tests/analytics.test.ts`·`tests/api/analytics.spec.ts`를 함께 고칩니다.
 
 ## 계정과 디자인 변경 (2026-10-12)
 
@@ -196,7 +291,7 @@ API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mj
 - Pretendard v1.3.9, 행간 150%, 자간 -0.025em. 타이틀 700 / 소제목·버튼 600 / 본문·placeholder 500 / 입력값 600.
 - public/app-logo.png는 사용자가 제공한 로고이며 로그인 화면, 상단 브랜드, 브라우저 탭 아이콘에 사용합니다. 홈 화면 아이콘은 이 로고로 만든 `public/icons/`의 아이콘을 씁니다.
 
-신규 DB와 로컬 미리보기에는 기존 SQL에 이어 `drizzle/0001_account_profiles.sql`과 `drizzle/0002_push_subscriptions.sql`을 적용해야 합니다. Sites는 배포 시 추가 마이그레이션을 적용합니다. 로컬 빌드 후에는 다음과 같이 적용합니다(운영 DB 옵션을 사용하지 않습니다).
+신규 DB와 로컬 미리보기에는 기존 SQL에 이어 `drizzle/0001_account_profiles.sql`과 `drizzle/0002_push_subscriptions.sql`을 적용해야 합니다. 운영 D1에는 Migrate workflow가 적용합니다(위 "배포와 마이그레이션"). 로컬 빌드 후에는 다음과 같이 적용합니다(운영 DB 옵션을 사용하지 않습니다).
 
 ```sh
 npx wrangler d1 execute DB --local --config dist/server/wrangler.json --file drizzle/0000_shared_rooms.sql
