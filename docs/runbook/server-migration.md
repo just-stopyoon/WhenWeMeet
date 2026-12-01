@@ -1,6 +1,6 @@
 # 서버 이전 runbook: Sites에서 Cloudflare 직접 배포로
 
-원본 앱·DB를 ChatGPT Sites에서 저장소 소유자의 Cloudflare 계정(Workers + D1)으로 옮길 때 사람이 하는 순서다. 결정과 이유는 상위 이슈 #20(서버 이전)과 그 "회의 결정 요약"(Q1–Q34)을 따른다. 배포·migrate의 동작과 스크립트 계약은 `README.md` "배포와 마이그레이션"을 본다.
+원본 앱·DB를 ChatGPT Sites에서 운영자(사용자 본인)의 Cloudflare 계정(Workers + D1)으로 옮길 때 사람이 하는 순서다. 결정과 이유는 상위 이슈 #20(서버 이전)과 그 "회의 결정 요약"(Q1–Q34)을 따른다. 배포·migrate의 동작과 스크립트 계약은 `README.md` "배포와 마이그레이션"을 본다.
 
 - 데이터는 **[새로 시작]**으로 정했다(2026-12-02 사용자 결정). Sites의 계정·모임은 옮기지 않는다.
 - 이 문서의 명령은 운영 계정에 닿는다. 사람이 직접 실행하고, 에이전트는 실행하지 않는다.
@@ -41,15 +41,16 @@ npx wrangler login
 
 ## 사람 작업 순서
 
-1. **1단계 준비**(PR 1의 입력): Cloudflare 계정 2단계 인증, Workers Paid, 도메인 구입, D1·R2 비공개 버킷 만들기, 권한을 Workers·D1·R2 편집으로 제한한 API 토큰, 저장소 secrets 두 개, 계정 예산 알림(사용량 $1, 차단 없이 메일만, Q28).
-2. **PR 1 병합**. `main` push의 `Tests`가 돈다.
-3. **첫 자동 배포의 예상된 멈춤**을 확인한다(아래 "첫 배포의 예상된 멈춤과 CI 실패 구별").
-4. **Migrate 실행**: GitHub → Actions → `Migrate` → Run workflow, 브랜치 `main`. 빈 DB를 백업하고 0000–0002를 적용한 뒤 배포한다. 로그에서 `release: backup whenwemeet-backup/migrate/… bytes confirmed`, `migration-status: none`, `release: deployed <SHA>`를 확인한다. 멈추면 "멈춘 위치와 다시 시작"을 본다.
-5. **빈 스키마 bookmark** 기록(아래 "공개 전 시험과 정리" 1).
-6. **사용자 시험**과 rollback 한 번 시험(같은 절 2–3).
-7. **정리**와 **정리 뒤 bookmark**(같은 절 4–6).
-8. **【갈림】[새로 시작] 절차**(아래)로 공개, 안내, 45일째 PR 2 병합, 리디렉션 시작일 확인.
-9. **사람 확인 ①–⑥**(아래 "사람 확인")을 마치고 결과를 `VALIDATION.md`에 별도 절로 남긴다.
+1. **현재 관리자에게 지금 부탁할 것**(Q25): 기존 GA4 속성의 관리자 권한 추가, 저장소 협업자 권한 유지. D1 내보내기 미리 시험은 적용 안 함: [새로 시작]으로 정함(2026-12-02).
+2. **1단계 준비**(PR 1의 입력): Cloudflare 계정 2단계 인증, Workers Paid, 도메인 구입, D1·R2 비공개 버킷 만들기, 권한을 Workers·D1·R2 편집으로 제한한 API 토큰, 저장소 secrets 두 개, 계정 예산 알림(사용량 $1, 차단 없이 메일만, Q28).
+3. **PR 1 병합**. `main` push의 `Tests`가 돈다.
+4. **첫 자동 배포의 예상된 멈춤**을 확인한다(아래 "첫 배포의 예상된 멈춤과 CI 실패 구별"). 이 첫 자동 배포에서 `Deploy`가 `workflow_run`으로 성공한 `Tests` 실행의 SHA를 얻어 그 SHA로 checkout하는지도 본다: `target` job의 `release: target <SHA>`와 `deploy` job의 checkout 커밋이 그 `Tests` 실행의 커밋과 같아야 한다. 다르면 멈추고 보고한다(첫 단계 실측).
+5. **Migrate 실행**: GitHub → Actions → `Migrate` → Run workflow, 브랜치 `main`. 빈 DB를 백업하고 0000–0002를 적용한 뒤 배포한다. 로그에서 `release: backup whenwemeet-backup/migrate/… bytes confirmed`, `migration-status: none`, `release: deployed <SHA>`를 확인한다. 멈추면 "멈춘 위치와 다시 시작"을 본다.
+6. **빈 스키마 bookmark** 기록(아래 "공개 전 시험과 정리" 1).
+7. **사용자 시험**과 rollback 한 번 시험(같은 절 2–3).
+8. **정리**와 **정리 뒤 bookmark**(같은 절 4–6).
+9. **【갈림】[새로 시작] 절차**(아래)로 공개, 안내, 45일째 PR 2 병합, 리디렉션 시작일 확인.
+10. **사람 확인 ①–⑥과 주소 이동 흐름 b·c**(아래 "사람 확인")를 마치고 결과를 `VALIDATION.md`에 별도 절로 남긴다.
 
 커스텀 도메인 배포에 영역(zone) 권한이 더 필요하다는 오류가 나면 토큰 권한을 넓히지 말고 멈춘다. Q21(Workers·D1·R2 편집)과 어긋나므로 사용자가 다시 정한다.
 
@@ -98,7 +99,7 @@ PR 1을 병합한 직후 운영 D1은 비어 있어서 자동 배포가 멈춘�
    npx wrangler d1 time-travel info DB --config dist/server/wrangler.json
    ```
 
-2. 사용자 기기로 새 도메인을 시험한다(가입·모임·알림 등, 아래 "사람 확인"의 ①–③이 기준).
+2. 사용자 기기로 새 도메인을 시험한다(가입·모임·알림 등, 아래 "사람 확인"의 ①–③이 기준). 가입·로그인에서 Workers Paid에서도 1102(CPU 한도) 오류가 나지 않는지 본다. 1102가 나면 멈추고 보고한다(첫 단계 실측).
 3. 두 번째 배포가 생긴 뒤(시험 기간 중 아무 PR 병합) `wrangler rollback`을 한 번 시험한다. 되돌린 뒤에는 최신 `main`의 `Deploy` 실행을 Re-run해 최신 버전으로 돌려놓는다.
 
    ```sh
@@ -123,14 +124,14 @@ PR 1을 병합한 직후 운영 D1은 비어 있어서 자동 배포가 멈춘�
 
 ## 전환 순서와 실패 시 복구 (Q16·Q17·Q26·Q29)
 
-공통 순서는 위 "사람 작업 순서" 1–7이다. 그 뒤는 아래 "【갈림】[새로 시작] 절차"를 따른다.
+공통 순서는 위 "사람 작업 순서" 1–8이다. 그 뒤는 아래 "【갈림】[새로 시작] 절차"를 따른다.
 
 - **PR 2 병합 전에 문제가 생기면**: Sites가 원본이다. PR 2를 병합하지 않고 옛 주소를 그대로 둔다. 새 DB는 정리 뒤 bookmark로 비우고(`npx wrangler d1 time-travel restore DB --config dist/server/wrangler.json --bookmark <정리 뒤 bookmark>`) 연기를 공지한다(Q29).
 - **첫 배포의 되돌리기**: 되돌릴 이전 Worker 버전이 없다. 복구는 "PR 2를 병합하지 않고 옛 주소 유지"다.
 - **PR 2 병합 뒤에 문제가 생기면**: 새 DB가 원본이다. Sites로 돌아가지 않는다(Q29).
   - 코드: `npx wrangler rollback --config dist/server/wrangler.json --message "<이유>"`로 이전 버전으로 되돌린 뒤 revert PR을 병합한다.
   - DB: 되돌리기 직전에 `npx wrangler d1 time-travel info DB --config dist/server/wrangler.json`으로 지금 bookmark를 먼저 기록해 손실 범위를 남긴다. 그다음 Time Travel(최근 30일)로 `npx wrangler d1 time-travel restore DB --config dist/server/wrangler.json --bookmark <bookmark>` 또는 `--timestamp <RFC3339 시각>`.
-  - R2 백업은 migrate 직전의 전체 덤프(스키마 포함)다. `npx wrangler r2 object get whenwemeet-backup/migrate/<키> --remote --file <임시 폴더>/backup.sql`로 받을 수 있지만, 운영 D1에 그대로 넣으면 기존 테이블과 겹친다. Time Travel 기간을 넘겨 이 백업이 필요하면 넣는 방법을 그때 따로 정하고, 받은 파일은 끝나면 지운다.
+  - R2 백업은 migrate 직전의 전체 덤프(스키마 포함)다. `npx wrangler r2 object get whenwemeet-backup/migrate/<UTC 시각>-<SHA>.sql --remote --file <임시 폴더>/backup.sql`로 받을 수 있지만, 운영 D1에 그대로 넣으면 기존 테이블과 겹친다. Time Travel 기간을 넘겨 이 백업이 필요하면 넣는 방법을 그때 따로 정하고, 받은 파일은 끝나면 지운다.
 - **PR 2 revert**는 리디렉션 동작 자체가 잘못됐을 때만 쓴다. 병합 뒤에는 Sites로 돌아가지 않으므로 revert로 원본을 바꾸지 않는다.
 
 ## 백업·자료 보관 (Q20·Q30)
@@ -142,7 +143,7 @@ PR 1을 병합한 직후 운영 D1은 비어 있어서 자동 배포가 멈춘�
 | Sites 이전 자료(【갈림】[이전]만)         | Sites 덤프                                          | —                                               | —                        | 적용 안 함: [새로 시작]으로 정함(2026-12-02)                       |
 | 데이터만 뽑은 적재 파일(【갈림】[이전]만) | 계정·프로필·모임 행                                 | —                                               | —                        | 적용 안 함: [새로 시작]으로 정함(2026-12-02)                       |
 
-복구 시험은 운영 자료가 아니라 합성 데이터로 한다. 로컬에서 받은 R2 백업이나 Time Travel 확인 결과의 값은 로그·이슈에 붙이지 않는다.
+복구 시험은 운영 자료가 아니라 합성 데이터로 한다. 임시 D1 내보내기 → 다른 임시 D1에 다시 넣기 → 행 수 비교까지 하고, 값은 출력하지 않는다. 로컬에서 받은 R2 백업이나 Time Travel 확인 결과의 값은 로그·이슈에 붙이지 않는다.
 
 ## 【갈림】[이전] 데이터 넣기
 
@@ -168,3 +169,8 @@ PR 1을 병합한 직후 운영 D1은 비어 있어서 자동 배포가 멈춘�
 | ④ GA4 실시간 방문·이벤트(GA4 관리자 권한을 받은 뒤)                         | 실시간 보고서에 새 도메인 방문과 이벤트 하나 이상                                            |
 | ⑤ Vercel 주소가 `?join=`을 유지해 새 주소로 이동(PR 2 병합·Vercel Ready 뒤) | 주소창이 새 도메인 + 같은 `?join=` 값. [새로 시작]이라 그 뒤는 기존 "찾을 수 없는 코드" 안내 |
 | ⑥ 예산 알림 설정                                                            | 대시보드에 $1 예산 알림이 보임                                                               |
+
+**주소 이동 흐름 b·c**(PR 2 병합·Vercel Ready 뒤, ⑤와 함께 확인):
+
+- b. 옛 탭 복귀: 열어 둔 옛 주소 탭이 보이게 되면 폴링이 실패해 연결 오류를 보이고, 저장하면 "주소가 바뀌었어요. 새 주소에서 다시 열어 주세요."를 보인다(Q31). 대기 중이던 저장을 자동으로 다시 보내지 않는다. 사용자가 새 주소를 직접 연다.
+- c. 옛 홈 화면 아이콘: 옛 주소 → 새 주소로 이동한다. 새 주소에서 홈 화면에 다시 추가, 다시 로그인, 알림 다시 허용(옛 구독은 없음).

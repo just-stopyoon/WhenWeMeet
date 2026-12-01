@@ -207,7 +207,7 @@ API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mj
 
 ## 배포와 마이그레이션
 
-원본 앱과 D1은 저장소 소유자의 Cloudflare 계정에서 Worker `when-shall-we-meet`과 D1 `whenwemeet-db`(바인딩 `DB`)로 돕니다. 주소는 커스텀 도메인 `whenmeet.net` 하나이고 `*.workers.dev`는 끕니다(`vite.config.ts`의 `routes`·`workers_dev`). D1 ID는 비밀이 아니라 `vite.config.ts`에 있고, 계정 ID와 API 토큰은 저장소 Actions secrets `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID`에만 둡니다. 저장소에 `deploy` npm 스크립트는 없고, 배포는 아래 두 workflow만 합니다. 이전 작업의 사람 순서·멈춤·복구는 `docs/runbook/server-migration.md`를 봅니다.
+원본 앱과 D1은 운영자(사용자 본인)의 Cloudflare 계정에서 Worker `when-shall-we-meet`과 D1 `whenwemeet-db`(바인딩 `DB`)로 돕니다. 주소는 커스텀 도메인 `whenmeet.net` 하나이고 `*.workers.dev`는 끕니다(`vite.config.ts`의 `routes`·`workers_dev`). D1 ID는 비밀이 아니라 `vite.config.ts`에 있고, 계정 ID와 API 토큰은 저장소 Actions secrets `CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID`에만 둡니다. 저장소에 `deploy` npm 스크립트는 없고, 배포는 아래 두 workflow만 합니다. 이전 작업의 사람 순서·멈춤·복구는 `docs/runbook/server-migration.md`를 봅니다.
 
 ### 배포
 
@@ -239,7 +239,7 @@ GitHub Actions의 `Migrate` workflow(`.github/workflows/migrate.yml`, `workflow_
 
 ### 스크립트 실행 계약
 
-두 스크립트 모두 저장소 루트에서 `npm run build`로 만든 `dist/server/wrangler.json`을 설정으로 읽고, 설정 파일을 인자로 바꾸지 않습니다. 저장소에 있는 Wrangler(`node_modules/wrangler`)를 씁니다.
+모두 저장소 루트에서 실행합니다. `migration-status.mjs`와 `release.mjs deploy`·`migrate`는 `npm ci`·`npm run build`로 만든 `dist/server/wrangler.json`을 설정으로 읽고(설정 파일을 인자로 바꾸지 않음) 저장소에 있는 Wrangler(`node_modules/wrangler`)를 씁니다. `release.mjs gate-deploy`·`gate-migrate`는 빌드와 Wrangler 없이 Node만으로 돕니다(workflow의 `target` job에는 `npm ci`·`npm run build`가 없습니다).
 
 | 명령                                                           | 위치                                    | 자격 증명                                                                       | 출력·종료 코드                                                                                                                                                        |
 | -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -250,7 +250,7 @@ GitHub Actions의 `Migrate` workflow(`.github/workflows/migrate.yml`, `workflow_
 | `node scripts/release.mjs deploy <sha>`                        | Actions `Deploy`의 `deploy` job, 운영   | `GH_TOKEN`·`CLOUDFLARE_API_TOKEN`·`CLOUDFLARE_ACCOUNT_ID`, `GITHUB_REPOSITORY`  | `release: deployed <SHA>`(0) 또는 `release: stopped: <이유>`(1)                                                                                                       |
 | `node scripts/release.mjs migrate <sha>`                       | Actions `Migrate`의 `migrate` job, 운영 | 위와 같음                                                                       | 위와 같음                                                                                                                                                             |
 
-- `migration-status.mjs`: `--remote` 또는 `--local --persist-to <dir>`만 받습니다. 다른 조합이나 비었거나 `-`로 시작하는 `<dir>`이면 Wrangler를 부르지 않고 `migration-status: unknown use --remote or --local --persist-to <dir>`(1)입니다. 빌드 설정을 못 읽으면 `unknown cannot read dist/server/wrangler.json migrations (run npm run build)`입니다. 저장소 쪽 목록은 빌드 설정의 바인딩 `DB` `migrations_dir`(`drizzle/`)의 `*.sql`입니다. `--remote`는 운영 D1에 처음 실행할 때 `d1_migrations` 표를 만듭니다. 출력 줄에는 파일 이름만 들어가고 DB 내용은 없습니다.
+- `migration-status.mjs`: `--remote` 또는 `--local --persist-to <dir>`만 받습니다. 다른 조합이나 비었거나 `-`로 시작하는 `<dir>`이면 Wrangler를 부르지 않고 `migration-status: unknown use --remote or --local --persist-to <dir>`(1)입니다. 빌드 설정을 못 읽으면 `migration-status: unknown cannot read dist/server/wrangler.json migrations (run npm run build)`입니다. 저장소 쪽 목록은 빌드 설정의 바인딩 `DB` `migrations_dir`(`drizzle/`)의 `*.sql`입니다. `--remote`는 운영 D1에 처음 실행할 때 `d1_migrations` 표를 만듭니다. 출력 줄에는 파일 이름만 들어가고 DB 내용은 없습니다.
 - `release.mjs`: 로컬 옵션이 없고 원격에만 닿으므로 Actions 밖에서 실행하지 않습니다. `RUNNER_TEMP`가 있으면 그 아래에 임시 폴더를 만듭니다. 판정은 `migration-status.mjs --remote`를 자식 프로세스로 불러 그 한 줄과 종료 코드가 함께 맞을 때만 믿고, 그 밖은 판정 불가로 봅니다. 멈춤 이유와 다시 시작 방법은 runbook "멈춘 위치와 다시 시작"에 있습니다.
 
 ## GA4
