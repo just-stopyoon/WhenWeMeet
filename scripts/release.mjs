@@ -24,7 +24,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const shaPattern = /^[0-9a-f]{40}$/;
-const repoPattern = /^[\w.-]+\/[\w.-]+$/;
+// GitHub owner (letters, digits, '-') / repository name, never '.' or '..'.
+const repoPattern = /^[A-Za-z0-9-]+\/(?!\.\.?$)[\w.-]+$/;
 const config = 'dist/server/wrangler.json';
 const wrangler = 'node_modules/wrangler/bin/wrangler.js';
 const backupBucket = 'whenwemeet-backup';
@@ -32,23 +33,37 @@ const backupBucket = 'whenwemeet-backup';
 const isRecord = (value) =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const isSha = (value) => typeof value === 'string' && shaPattern.test(value);
+const isRepo = (value) => typeof value === 'string' && repoPattern.test(value);
+
+// A runner answer we can trust the shape of, whatever run() returned.
+function call(run, command, args) {
+  const result = run(command, args);
+  const text = (value) => (typeof value === 'string' ? value : '');
+  return {
+    status: Number.isInteger(result?.status) ? result.status : null,
+    stdout: text(result?.stdout),
+    stderr: text(result?.stderr),
+  };
+}
 
 /**
  * Deploy target from a workflow_run event payload: { sha } only for a
- * successful Tests run of a push to main in this repository, else { skip }.
+ * completed, successful Tests run of a push to main in repo (this
+ * repository, GITHUB_REPOSITORY), else { skip }.
  * Reasons are fixed text: payload values (branch names) are never printed.
  */
-export function deployTarget(payload) {
+export function deployTarget(payload, repo) {
   const tests = isRecord(payload) ? payload.workflow_run : undefined;
-  const repo = isRecord(payload) ? payload.repository?.full_name : undefined;
   const skip = (reason) => ({ skip: reason });
   if (!isRecord(tests)) return skip('event has no workflow run');
   if (tests.event !== 'push') return skip('tests did not run for a push');
   if (tests.head_branch !== 'main') return skip('tests did not run on main');
-  if (tests.conclusion !== 'success') return skip('tests did not succeed');
+  if (tests.status !== 'completed' || tests.conclusion !== 'success')
+    return skip('tests did not succeed');
   if (
-    typeof repo !== 'string' ||
-    !repo ||
+    !isRepo(repo) ||
+    !isRecord(payload.repository) ||
+    payload.repository.full_name !== repo ||
     !isRecord(tests.head_repository) ||
     tests.head_repository.full_name !== repo
   )
@@ -60,6 +75,8 @@ export function deployTarget(payload) {
 /** True when the Actions runs response has a successful main push Tests run of sha. */
 export function testsPassed(response, sha, repo) {
   return (
+    isSha(sha) &&
+    isRepo(repo) &&
     isRecord(response) &&
     Array.isArray(response.workflow_runs) &&
     response.workflow_runs.some(
@@ -76,7 +93,7 @@ export function testsPassed(response, sha, repo) {
 }
 
 function mainSha(repo, run) {
-  const result = run('gh', [
+  const result = call(run, 'gh', [
     'api',
     `repos/${repo}/branches/main`,
     '--jq',
@@ -88,18 +105,20 @@ function mainSha(repo, run) {
 
 /** Migrate target: main's newest sha, only on main and once its Tests passed. */
 export function migrateTarget({ ref, repo, run }) {
+  if (!isRepo(repo)) return { stop: 'repository is invalid' };
   if (ref !== 'refs/heads/main') return { stop: 'migrate runs only on main' };
   const sha = mainSha(repo, run);
   if (!sha) return { stop: 'cannot read main' };
-  const listed = run('gh', [
+  const listed = call(run, 'gh', [
     'api',
     `repos/${repo}/actions/workflows/test.yml/runs?head_sha=${sha}&event=push&branch=main&status=success`,
   ]);
   let response;
   try {
-    response = listed.status === 0 ? JSON.parse(listed.stdout) : null;
+    if (listed.status !== 0) throw new Error();
+    response = JSON.parse(listed.stdout);
   } catch {
-    response = null;
+    return { stop: 'cannot read tests runs' };
   }
   return testsPassed(response, sha, repo)
     ? { sha }
@@ -130,20 +149,38 @@ export function release({
   };
   const show = (result) => {
     for (const text of [result.stdout, result.stderr])
-      if (text?.trim()) log(text.trimEnd());
+      if (text.trim()) log(text.trimEnd());
   };
+  // T2 contract: exactly one line, and its head matches the exit code
+  // (0 none, 2 pending, else unknown). Anything else is unknown.
   const judge = () => {
-    const result = run('node', ['scripts/migration-status.mjs', '--remote']);
-    show(result);
-    const line = result.stdout?.trim() ?? '';
-    if (result.status === 0 && line === 'migration-status: none') return 'none';
-    if (result.status === 2 && line.startsWith('migration-status: pending '))
-      return line.slice('migration-status: pending '.length);
-    return null;
+    const result = call(run, 'node', [
+      'scripts/migration-status.mjs',
+      '--remote',
+    ]);
+    const line = result.stdout.endsWith('\n')
+      ? result.stdout.slice(0, -1)
+      : result.stdout;
+    const oneLine = /^migration-status: \S/.test(line) && !/[\r\n]/.test(line);
+    // Only the contract's own line is echoed; Wrangler errors are on stderr.
+    if (oneLine) log(line);
+    if (result.stderr.trim()) log(result.stderr.trimEnd());
+    if (!oneLine) return { status: 'unknown' };
+    if (result.status === 0 && line === 'migration-status: none')
+      return { status: 'none' };
+    const names = line.slice('migration-status: pending '.length);
+    if (
+      result.status === 2 &&
+      line.startsWith('migration-status: pending ') &&
+      names.split(' ').every((name) => /^\S+\.sql$/.test(name))
+    )
+      return { status: 'pending', names };
+    return { status: 'unknown' };
   };
 
   if (mode !== 'deploy' && mode !== 'migrate') return stop('unknown mode');
   if (!isSha(sha)) return stop('target sha is invalid');
+  if (!isRepo(repo)) return stop('repository is invalid');
   // The queue is ours now: a newer main has its own run and deploys itself.
   const head = mainSha(repo, run);
   if (!head) return stop('cannot read main');
@@ -152,11 +189,13 @@ export function release({
       'main has moved past the target; the newer commit deploys itself',
     );
 
-  const status = judge();
-  if (status === null) return stop('migration status is unknown');
-  if (status !== 'none') {
+  const judged = judge();
+  if (judged.status === 'unknown') return stop('migration status is unknown');
+  if (judged.status === 'pending') {
     if (mode === 'deploy')
-      return stop(`migrations pending (${status}); run the migrate workflow`);
+      return stop(
+        `migrations pending (${judged.names}); run the migrate workflow`,
+      );
     const folder = mkdtempSync(join(tempRoot, 'whenwemeet-backup-'));
     try {
       const reason = migrate(folder);
@@ -166,7 +205,7 @@ export function release({
     }
   }
 
-  const deployed = run('node', [
+  const deployed = call(run, 'node', [
     wrangler,
     'deploy',
     '--config',
@@ -185,7 +224,7 @@ export function release({
     const backup = join(folder, 'backup.sql');
     const check = join(folder, 'check.sql');
     // Export output is never shown: it carries a signed URL to the dump.
-    const exported = run('node', [
+    const exported = call(run, 'node', [
       wrangler,
       'd1',
       'export',
@@ -197,12 +236,13 @@ export function release({
       '--output',
       backup,
     ]);
-    const size = fileSize(backup);
-    if (exported.status !== 0 || !size)
+    if (exported.status !== 0)
       return `backup export failed (exit ${exported.status})`;
+    const size = fileSize(backup);
+    if (!size) return 'backup export is empty';
     const stamp = now.toISOString().replace(/[-:]|\.\d+/g, '');
     const object = `${backupBucket}/migrate/${stamp}-${sha}.sql`;
-    const put = run('node', [
+    const put = call(run, 'node', [
       wrangler,
       'r2',
       'object',
@@ -213,7 +253,7 @@ export function release({
       backup,
     ]);
     if (put.status !== 0) return `backup upload failed (exit ${put.status})`;
-    const got = run('node', [
+    const got = call(run, 'node', [
       wrangler,
       'r2',
       'object',
@@ -227,7 +267,7 @@ export function release({
       return 'backup upload could not be confirmed';
     log(`release: backup ${object} ${size} bytes confirmed`);
 
-    const applied = run('node', [
+    const applied = call(run, 'node', [
       wrangler,
       'd1',
       'migrations',
@@ -236,11 +276,14 @@ export function release({
       '--remote',
       '--config',
       config,
+      '--force',
     ]);
     show(applied);
     if (applied.status !== 0)
       return `migrations apply failed (exit ${applied.status})`;
-    if (judge() !== 'none') return 'migrations still pending after apply';
+    const after = judge().status;
+    if (after === 'unknown') return 'migration status is unknown';
+    if (after !== 'none') return 'migrations still pending after apply';
     return null;
   }
 }
@@ -254,6 +297,8 @@ function realRun(command, args) {
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', FORCE_COLOR: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
+    // Well inside the job's 30 minutes, so cleanup still runs on a hang.
+    timeout: 600_000,
   });
   return {
     status: result.status,
@@ -274,18 +319,23 @@ function writeTarget(sha) {
 
 function main([command, sha, ...rest]) {
   const repo = process.env.GITHUB_REPOSITORY ?? '';
-  if (!repoPattern.test(repo)) {
+  if (!isRepo(repo)) {
     console.log('release: stopped: GITHUB_REPOSITORY is not set');
     return 1;
   }
   if (command === 'gate-deploy' && sha === undefined) {
-    let payload = null;
+    let payload;
     try {
       payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
     } catch {
-      // An unreadable event is skipped like any other non-target run.
+      payload = undefined;
     }
-    const target = deployTarget(payload);
+    // A broken event is a failed run, not a skipped one.
+    if (!isRecord(payload)) {
+      console.log('release: stopped: cannot read GITHUB_EVENT_PATH');
+      return 1;
+    }
+    const target = deployTarget(payload, repo);
     if (target.skip) {
       console.log(`release: skip: ${target.skip}`);
       return 0;
