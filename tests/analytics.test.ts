@@ -40,25 +40,50 @@ type Reply = { status?: number; body: unknown } | Error;
 // fetch; gtag() only pushes to dataLayer, so dataLayer is what GA would get.
 function page(referrer = '') {
   const replies: Reply[] = [];
+  // Every body read the analytics makes on a clone, to wait for it exactly.
+  const reads: Promise<unknown>[] = [];
   const sandbox: Record<string, unknown> = {
     URL,
     document: { referrer },
-    location: { origin: 'https://whenmeet.net' },
+    location: {
+      origin: 'https://whenmeet.net',
+      href: 'https://whenmeet.net/?join=INVITE9',
+      pathname: '/',
+      search: '?join=INVITE9',
+    },
     fetch: async () => {
       const reply = replies.shift();
       if (!reply) throw new Error('No fake reply queued.');
       if (reply instanceof Error) throw reply;
-      return new Response(
+      const response = new Response(
         typeof reply.body === 'string'
           ? reply.body
           : JSON.stringify(reply.body),
         { status: reply.status ?? 200 },
       );
+      const clone = response.clone.bind(response);
+      response.clone = () => {
+        const copy = clone();
+        const json = copy.json.bind(copy);
+        copy.json = () => {
+          const read = json();
+          reads.push(read);
+          return read;
+        };
+        return copy;
+      };
+      return response;
     },
   };
   sandbox.window = sandbox;
   const context = createContext(sandbox);
-  runInContext(analyticsScript, context);
+  const install = () => runInContext(analyticsScript, context);
+  install();
+  // Waits for every clone read, then lets their handlers (gtag) run.
+  const settle = async () => {
+    await Promise.allSettled(reads);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
   // JSON copy: values made inside the vm have that realm's prototypes.
   const calls = (): unknown[][] =>
     JSON.parse(
@@ -72,11 +97,11 @@ function page(referrer = '') {
     calls()
       .filter(([kind]) => kind === 'event')
       .map(([, name]) => name);
-  const fetch = sandbox.fetch as typeof globalThis.fetch;
-  return { replies, calls, events, fetch };
+  // Reads window.fetch at call time, as the app does, so a reinstall counts.
+  const fetch: typeof globalThis.fetch = (...args) =>
+    (sandbox.fetch as typeof globalThis.fetch)(...args);
+  return { replies, calls, events, fetch, settle, install };
 }
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 const room = (stage = 'region') => ({
   room: {
@@ -103,15 +128,20 @@ async function post(type: string, reply: Reply, url = '/api/meeting') {
   } catch {
     // Network failures are the app's to handle; only the events matter here.
   }
-  await settle();
+  await view.settle();
   return view.events();
 }
 
 void test('분석 주소·유입·제목을 고정하고 Signals·광고 개인화를 끈다', () => {
   const view = page('https://ref.example/join?join=INVITE9');
   const calls = view.calls();
-  assert.equal(calls[0][0], 'js');
-  assert.deepEqual(calls.slice(1), [
+  // gtag('js', new Date()): a valid time, then compared as a placeholder.
+  assert.equal(calls[0].length, 2);
+  assert.equal(typeof calls[0][1], 'string');
+  assert.ok(!Number.isNaN(Date.parse(calls[0][1] as string)));
+  calls[0][1] = '<time>';
+  assert.deepEqual(calls, [
+    ['js', '<time>'],
     [
       'set',
       {
@@ -174,7 +204,7 @@ void test('실패·error·room 없음·다른 요청은 이벤트를 보내지 �
   view.replies.push({ body: room() }, { body: room() });
   await view.fetch('/api/meeting');
   await view.fetch('/api/meeting', { method: 'GET' });
-  await settle();
+  await view.settle();
   assert.deepEqual(view.events(), []);
 });
 
@@ -192,10 +222,16 @@ void test('분석에는 이벤트 이름 말고 요청·응답 값을 보내지 
     view.replies.push({ body: room('final') });
     await view.fetch('/api/meeting', {
       method: 'post',
-      body: JSON.stringify({ type, name: '비밀닉네임', pin: '4826' }),
+      body: JSON.stringify({
+        type,
+        name: '비밀닉네임',
+        pin: '4826',
+        code: 'INVITE9',
+        title: '비밀방이름',
+      }),
     });
   }
-  await settle();
+  await view.settle();
   // All seven event names; the final vote sends two.
   assert.equal(view.events().length, 8);
   assert.equal(new Set(view.events()).size, 7);
@@ -222,9 +258,52 @@ void test('앱은 분석 뒤에도 응답 본문을 그대로 읽고 오류도 �
     }),
     /offline/,
   );
-  await settle();
+  await view.settle();
   assert.deepEqual(view.events(), [
     'region_vote_submitted',
     'meeting_location_confirmed',
   ]);
+});
+
+void test('깨진 요청·이상한 응답에도 분석은 조용하고 앱은 본문을 읽는다', async () => {
+  const requests: [string, unknown][] = [
+    ['bad json', '{bad'],
+    ['bytes', new Uint8Array([123, 125])],
+    ['object', { type: 'create' }],
+  ];
+  for (const [label, body] of requests) {
+    const view = page();
+    view.replies.push({ body: room() });
+    const response = await view.fetch('/api/meeting', {
+      method: 'POST',
+      body: body as BodyInit,
+    });
+    assert.deepEqual(await response.json(), room(), label);
+    await view.settle();
+    assert.deepEqual(view.events(), [], label);
+  }
+  for (const text of ['null', '123', '<html>']) {
+    const view = page();
+    view.replies.push({ body: text });
+    const response = await view.fetch('/api/meeting', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'create' }),
+    });
+    await view.settle();
+    assert.equal(response.bodyUsed, false, text);
+    assert.equal(await response.text(), text);
+    assert.deepEqual(view.events(), [], text);
+  }
+});
+
+void test('스크립트가 두 번 실행돼도 이벤트는 한 번만 보낸다', async () => {
+  const view = page();
+  view.install();
+  view.replies.push({ body: room() });
+  await view.fetch('/api/meeting', {
+    method: 'POST',
+    body: JSON.stringify({ type: 'create' }),
+  });
+  await view.settle();
+  assert.deepEqual(view.events(), ['meeting_created']);
 });

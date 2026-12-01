@@ -1,10 +1,32 @@
 import type { Page } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { test, expect } from '../support/fixtures';
 import { AnalyticsTag } from '../../components/analytics-tag';
 
-const none = { headLoader: 0, headSetup: 0, loader: 0, setup: 0, src: null };
+const none = {
+  headLoader: 0,
+  headSetup: 0,
+  loader: 0,
+  setup: 0,
+  src: null,
+  async: null,
+};
+const once1 = {
+  headLoader: 1,
+  headSetup: 1,
+  loader: 1,
+  setup: 1,
+  src: 'https://www.googletagmanager.com/gtag/js?id=G-R553VVDCZ4',
+  async: true,
+};
 
 // Counts the GA4 tag with the browser's HTML parser: the gtag.js loader and
 // our inline setup script, in <head> and anywhere in the document.
@@ -13,14 +35,93 @@ function tags(page: Page, html: string) {
     const doc = new DOMParser().parseFromString(source, 'text/html');
     const loader = 'script[src^="https://www.googletagmanager.com/gtag/js"]';
     const setup = 'script#when-meet-analytics';
+    const found = doc.querySelector(loader);
     return {
       headLoader: doc.head.querySelectorAll(loader).length,
       headSetup: doc.head.querySelectorAll(setup).length,
       loader: doc.querySelectorAll(loader).length,
       setup: doc.querySelectorAll(setup).length,
-      src: doc.querySelector(loader)?.getAttribute('src') ?? null,
+      src: found?.getAttribute('src') ?? null,
+      async: found ? found.hasAttribute('async') : null,
     };
   }, html);
+}
+
+async function freePort() {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  server.close();
+  await once(server, 'close');
+  return port;
+}
+
+// Serves the build the test server just made (dist/) with a second local
+// Wrangler whose upstream is the production host, so the real app/layout.tsx
+// renders as on whenmeet.net. Local only: no Cloudflare account, own D1 dir.
+async function servedAsProduction(paths: string[]) {
+  const temporary = await mkdtemp(join(tmpdir(), 'whenwemeet-ga4-'));
+  const port = await freePort();
+  const child = spawn(
+    process.execPath,
+    [
+      'node_modules/wrangler/bin/wrangler.js',
+      'dev',
+      '--config',
+      'dist/server/wrangler.json',
+      '--local',
+      '--local-upstream',
+      'whenmeet.net',
+      '--ip',
+      '127.0.0.1',
+      '--port',
+      String(port),
+      '--persist-to',
+      join(temporary, 'state'),
+      '--inspector-port',
+      '0',
+      '--show-interactive-dev-session=false',
+    ],
+    {
+      detached: true,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        BROWSER: 'none',
+        WRANGLER_SEND_METRICS: 'false',
+        WRANGLER_WRITE_LOGS: 'false',
+        WRANGLER_LOG_PATH: join(temporary, 'logs'),
+        WRANGLER_REGISTRY_PATH: join(temporary, 'registry'),
+        MINIFLARE_REGISTRY_PATH: join(temporary, 'registry'),
+      },
+    },
+  );
+  const exited = once(child, 'exit');
+  try {
+    const origin = `http://127.0.0.1:${port}`;
+    for (let attempt = 0; ; attempt++) {
+      expect(child.exitCode, 'production-host Wrangler exited').toBeNull();
+      expect(attempt, 'production-host Wrangler not ready').toBeLessThan(300);
+      try {
+        if ((await fetch(origin)).status === 200) break;
+      } catch {
+        // Not listening yet.
+      }
+      await delay(200);
+    }
+    const pages: Record<string, { status: number; html: string }> = {};
+    for (const path of paths) {
+      const response = await fetch(origin + path);
+      pages[path] = { status: response.status, html: await response.text() };
+    }
+    return pages;
+  } finally {
+    if (child.exitCode === null) {
+      process.kill(-child.pid!, 'SIGTERM');
+      await exited;
+    }
+    await rm(temporary, { recursive: true, force: true });
+  }
 }
 
 test('테스트 서버 HTML에는 GA4 태그가 없다', async ({ request, page }) => {
@@ -33,9 +134,17 @@ test('테스트 서버 HTML에는 GA4 태그가 없다', async ({ request, page 
   }
 });
 
-// The served head cannot pose as production locally, so this renders the
-// head fragment the layout uses with the host as input (#20 seam 5 ③).
-test('운영 호스트 머리에는 GA4 태그가 정확히 한 번 들어간다', async ({
+test('운영 호스트로 서빙한 HTML 머리에는 GA4 태그가 정확히 한 번 들어간다', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const served = await servedAsProduction(['/']);
+  expect(served['/'].status).toBe(200);
+  expect(await tags(page, served['/'].html)).toEqual(once1);
+});
+
+// The head fragment alone, for host spellings a local server cannot pose as.
+test('머리 조각은 운영 호스트 표기에서만 태그를 한 번 넣는다', async ({
   page,
 }) => {
   const head = (host: unknown) =>
@@ -48,14 +157,8 @@ test('운영 호스트 머리에는 GA4 태그가 정확히 한 번 들어간다
         createElement('body'),
       ),
     );
-  for (const host of ['whenmeet.net', 'WHENMEET.NET']) {
-    expect(await tags(page, head(host)), host).toEqual({
-      headLoader: 1,
-      headSetup: 1,
-      loader: 1,
-      setup: 1,
-      src: 'https://www.googletagmanager.com/gtag/js?id=G-R553VVDCZ4',
-    });
+  for (const host of ['whenmeet.net', 'WHENMEET.NET', 'whenmeet.net:443']) {
+    expect(await tags(page, head(host)), host).toEqual(once1);
   }
   for (const host of [
     'localhost:4317',
