@@ -1,41 +1,29 @@
-import { sites } from '@openai/sites-vite-plugin';
 import tailwindcss from '@tailwindcss/postcss';
 import vinext from 'vinext';
 import { defineConfig } from 'vite';
-import hostingConfig from './.openai/hosting.json';
-
-const SITE_CREATOR_PLACEHOLDER_DATABASE_ID =
-  '00000000-0000-4000-8000-000000000000';
-
-const { d1, r2 } = hostingConfig;
 
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === 'seatbelt';
 
-const localBindingConfig = {
+const workerConfig = {
   main: 'vinext/server/fetch-handler',
   // Pin the values @cloudflare/vite-plugin 1.37.1 produced (issue #16). Newer
   // plugin versions default to their own release date and emit source maps.
   compatibility_date: '2026-05-15',
   upload_source_maps: false,
   compatibility_flags: ['nodejs_compat'],
-  d1_databases: d1
-    ? [
-        {
-          binding: d1,
-          database_name: 'site-creator-d1',
-          database_id: SITE_CREATOR_PLACEHOLDER_DATABASE_ID,
-        },
-      ]
-    : [],
-  r2_buckets: r2
-    ? [
-        {
-          binding: r2,
-          bucket_name: 'site-creator-r2',
-        },
-      ]
-    : [],
+  // The D1 ID is not a secret (issue #20 Q34); the account ID stays in Actions.
+  d1_databases: [
+    {
+      binding: 'DB',
+      database_name: 'whenwemeet-db',
+      database_id: 'dcff7023-4458-4814-b7a3-42581b6c0ade',
+      migrations_dir: 'drizzle',
+    },
+  ],
+  // Serve only the custom domain; keep *.workers.dev off (issue #20 Q14).
+  routes: [{ pattern: 'whenmeet.net', custom_domain: true }],
+  workers_dev: false,
 };
 
 export default defineConfig(async () => {
@@ -55,10 +43,9 @@ export default defineConfig(async () => {
       : undefined,
     plugins: [
       vinext(),
-      sites(),
       cloudflare({
         viteEnvironment: { name: 'rsc', childEnvironments: ['ssr'] },
-        config: localBindingConfig,
+        config: workerConfig,
       }),
     ],
   };
