@@ -1,5 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, expect } from '../support/fixtures';
@@ -16,6 +23,15 @@ const repo = [
 async function recorded(name: string): Promise<string> {
   return readFile(`tests/api/fixtures/migrations-list-${name}.txt`, 'utf8');
 }
+
+// FORCE_COLOR output wraps the table's box drawing in grey (seen in #22 T2).
+const colored = (text: string) =>
+  text.replace(/[┌┐├┤└┘│─]+/g, (box) => `\x1b[90m${box}\x1b[39m`);
+const rows = {
+  first: '│ 0000_shared_rooms.sql       │',
+  second: '│ 0001_account_profiles.sql   │',
+  last: '│ 0002_push_subscriptions.sql │',
+};
 
 test('판정은 실측 출력에서 남음·남은 것 없음을 낸다', async () => {
   const pendingAll = await recorded('pending-all');
@@ -115,6 +131,120 @@ test('판정은 이상한 입력을 모두 판정 불가로 낸다', async () =>
     ['저장소 목록에 숫자', { exitCode: 0, stdout: none, repoNames: [0] }],
     ['입력 null', null],
     ['입력 배열', [0, none, repo]],
+    ['필드 없음', {}],
+    ['저장소 목록 없음', { exitCode: 0, stdout: none }],
+    ['출력 없음', { exitCode: 0, repoNames: repo }],
+    [
+      '저장소 목록 중복',
+      { exitCode: 0, stdout: none, repoNames: [...repo, repo[2]] },
+    ],
+    [
+      '저장소 목록 공백 이름',
+      { exitCode: 0, stdout: none, repoNames: ['   '] },
+    ],
+    [
+      '저장소 목록 이름 앞뒤 공백',
+      { exitCode: 0, stdout: none, repoNames: [` ${repo[0]}`] },
+    ],
+    [
+      '색 코드가 든 남음 표',
+      { exitCode: 0, stdout: colored(pendingAll), repoNames: repo },
+    ],
+    [
+      '남은 것 없음 + 색 코드 표',
+      { exitCode: 0, stdout: none + colored(nameTable), repoNames: repo },
+    ],
+    [
+      '남은 것 없음 + 칸 공백 없는 표 줄',
+      {
+        exitCode: 0,
+        stdout: `${none}│0002_push_subscriptions.sql│\n`,
+        repoNames: repo,
+      },
+    ],
+    [
+      '남은 것 없음 뒤 오류 줄',
+      {
+        exitCode: 0,
+        stdout: `${none}Error: partial failure\n`,
+        repoNames: repo,
+      },
+    ],
+    [
+      '표 뒤 남은 것 없음 문구',
+      {
+        exitCode: 0,
+        stdout: nameTable.slice(nameTable.indexOf('┌')) + none,
+        repoNames: repo,
+      },
+    ],
+    [
+      '남은 것 없음 문구 두 번',
+      { exitCode: 0, stdout: none + none, repoNames: repo },
+    ],
+    [
+      '남음 문구 두 번',
+      {
+        exitCode: 0,
+        stdout: pendingLast.replace(
+          'Migrations to be applied:',
+          'Migrations to be applied:\nMigrations to be applied:',
+        ),
+        repoNames: repo,
+      },
+    ],
+    [
+      // Only the last row would match a loose row pattern.
+      '앞 행이 깨진 표',
+      {
+        exitCode: 0,
+        stdout: pendingAll
+          .replace(rows.first, '│0000_shared_rooms.sql│')
+          .replace(rows.second, '│ 0001_account_profiles.sql'),
+        repoNames: repo,
+      },
+    ],
+    [
+      '닫히지 않은 표',
+      {
+        exitCode: 0,
+        stdout: pendingAll.slice(0, pendingAll.indexOf('└')),
+        repoNames: repo,
+      },
+    ],
+    [
+      '표 뒤 다른 줄',
+      { exitCode: 0, stdout: `${pendingAll}Error: later\n`, repoNames: repo },
+    ],
+    [
+      '남음 문구 앞의 표',
+      {
+        exitCode: 0,
+        stdout: nameTable.slice(nameTable.indexOf('┌')) + pendingLast,
+        repoNames: repo,
+      },
+    ],
+    [
+      '출력 이름 중복',
+      {
+        exitCode: 0,
+        stdout: pendingAll
+          .replace(rows.first, rows.last)
+          .replace(rows.second, rows.last),
+        repoNames: repo,
+      },
+    ],
+    [
+      '출력 이름 역순',
+      {
+        exitCode: 0,
+        stdout: pendingAll
+          .replace(rows.first, 'FIRST')
+          .replace(rows.last, rows.first)
+          .replace('FIRST', rows.last),
+        repoNames: repo,
+      },
+    ],
   ];
   for (const [label, input] of cases) {
     const result = judgeMigrations(input as never);
@@ -159,23 +289,32 @@ test('진입점은 임시 D1에서 0개 → 일부 → 전부 → 재실행을 �
     // and no Cloudflare credentials.
     const status = () =>
       run(['scripts/migration-status.mjs', '--local', '--persist-to', state]);
+    // The real drizzle/ list, so a new migration does not break this test.
+    const files = (await readdir('drizzle'))
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    expect(files.length).toBeGreaterThan(1);
     expect(status()).toMatchObject({
       code: 2,
-      stdout: `migration-status: pending ${repo.join(' ')}\n`,
+      stdout: `migration-status: pending ${files.join(' ')}\n`,
     });
 
-    // Apply only 0000–0001 through a copy of the built config.
+    // Apply all but the newest through a copy of the built config.
     const config = JSON.parse(
       await readFile('dist/server/wrangler.json', 'utf8'),
-    ) as { d1_databases: { migrations_dir: string }[] };
+    ) as { d1_databases: { binding: string; migrations_dir: string }[] };
     const partial = join(temporary, 'partial');
     await mkdir(partial);
-    for (const name of repo.slice(0, 2))
+    for (const name of files.slice(0, -1))
       await writeFile(
         join(partial, name),
         await readFile(join('drizzle', name)),
       );
-    config.d1_databases[0].migrations_dir = resolve(partial);
+    const database = config.d1_databases.find(
+      (entry) => entry.binding === 'DB',
+    );
+    if (!database) throw new Error('Built config has no DB binding.');
+    database.migrations_dir = resolve(partial);
     const partialConfig = join(temporary, 'partial.wrangler.json');
     await writeFile(partialConfig, JSON.stringify(config));
     const apply = (configPath: string) =>
@@ -193,7 +332,7 @@ test('진입점은 임시 D1에서 0개 → 일부 → 전부 → 재실행을 �
     apply(partialConfig);
     expect(status()).toMatchObject({
       code: 2,
-      stdout: 'migration-status: pending 0002_push_subscriptions.sql\n',
+      stdout: `migration-status: pending ${files.at(-1)}\n`,
     });
 
     apply('dist/server/wrangler.json');
@@ -218,11 +357,18 @@ test('진입점은 판정 불가를 한 줄과 종료 코드 1로 구별한다',
     ['--remote', '--persist-to', 'x'],
     ['--local', '--persist-to'],
     ['--local', '--persist-to', 'x', '--extra'],
+    // These would make Wrangler write to the default .wrangler/state.
+    ['--local', '--persist-to', ''],
+    ['--local', '--persist-to', '   '],
+    ['--local', '--persist-to', '-x'],
+    ['--local', '--persist-to', '--remote'],
   ]) {
+    const label = JSON.stringify(args);
     const result = run(['scripts/migration-status.mjs', ...args]);
-    expect(result.code, args.join(' ')).toBe(1);
-    expect(result.stdout, args.join(' ')).toMatch(
-      /^migration-status: unknown [^\n]+\n$/,
+    expect(result.code, label).toBe(1);
+    // Refused before Wrangler runs.
+    expect(result.stdout, label).toBe(
+      'migration-status: unknown use --remote or --local --persist-to <dir>\n',
     );
   }
 });
