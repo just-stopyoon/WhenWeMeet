@@ -1,5 +1,38 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-03 모임 규칙을 한 곳으로(lib/room-rules.ts): 화면·서버 판정과 실패 문구 맞추기
+
+이슈 #25(용어집 → 티켓 ①–③, PR 하나). 브랜치 `refactor/room-rules`의 마지막 코드 커밋 `af607b2`(티켓 ③ 검수 반영)를 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨고, 아래 전체 검증은 코드가 같은 `af607b2`의 결과입니다. 동작 비교의 기준 커밋은 main `0a53e39`입니다. 티켓별 기록과 로그는 `.utmp/ticket-25-1-summary.md`–`.utmp/ticket-25-3-summary.md`에 있습니다(커밋하지 않음). 모든 결과는 로컬 테스트 서버(`127.0.0.1:4317`)와 실행별 임시 D1의 결과이며 원격 CI·운영 D1·실제 배포 검증이 아닙니다.
+
+### 실행한 검사
+
+| 조건                                | 명령                                                                                                                                                                                                     | 결과                                                                                                                                                                                                    |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. 전체 검증                        | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`verify.py`, `af607b2`, 작업 트리 깨끗함)                                                                                                 | `VERIFY result=PASS scope=all checks=3 failed=0`. 단위 326개 통과(실패·건너뜀 0), Playwright 285개 통과(api 73, chromium-360 106, chromium-430 106, 7.5분). 실행 `20261203T022239-babbd94dda4e`         |
+| 2. 동작 고정 테스트(티켓 ①)         | `tests/room-action-rules.test.ts`(node, `applyAction`), `tests/api/rule-messages.spec.ts`(API, `POST /api/meeting`), `tests/meeting-view-rules.test.ts`(node, 화면 함수)                                 | 앱 코드를 바꾸기 전 `0a53e39` 임시 worktree에서 node 207/207, API 6 passed. 미확인 행 A6·A15·A21·A26·S16의 실측값이 스펙 표와 같았습니다(A15 workerd 문구 `Invalid URL string.`)                        |
+| 3. 기준 커밋 비교 ② 뒤              | `0a53e39` detached worktree에 서버 고정 테스트 두 파일을 복사하고 `npm ci` 뒤, 기준·브랜치에서 `node scripts/test.mjs`와 `npx playwright test --project=api tests/api/rule-messages.spec.ts`를 따로 실행 | 기준 node 173 중 실패 1 = A6(D6), 기준 API 7 passed. 브랜치(`a1ce20d`) node 266/266, API 7 passed. 차이는 D6의 A6뿐                                                                                     |
+| 4. 기준 커밋 비교 ③ 뒤              | 3과 같은 방법(`af607b2`)                                                                                                                                                                                 | 기준 node 173 중 실패 8 = A6·A7·A9·A11·A12·A15·A16·A23, 기준 API 7 중 실패 2 = A15·A16. 브랜치 node 326/326, API 7 passed. 임시 worktree 제거 확인                                                      |
+| 5. 변형 실험 `applyAction` 갈래     | 파일을 복사해 두고 잠시 바꾼 뒤 `npm test`, 복사본으로 되돌리고 `git diff --exit-code`                                                                                                                   | room-rules 후보 중복 문구 변경 → A11 등 3건 실패. 링크 문구 변경 → node 10건(A15·A16 포함), API A15·A16 실패. `applyAction`의 `addRegionError` 호출 제거 → A7–A12·A23·A24 8건 실패. 모두 복원 뒤 diff 0 |
+| 6. 변형 실험 `route.ts` create 갈래 | `createRoomError` 결과의 실패 처리 줄을 지우고 API `rule-messages.spec.ts`                                                                                                                               | A19·A20·A22·A26 4건 실패, 복원 뒤 diff 0                                                                                                                                                                |
+| 7. 두 계정 API                      | `tests/api/meeting.spec.ts` "두 구성원이 같은 후보를 차례로 넣으면…"                                                                                                                                     | 방장이 넣은 뒤 이전 모임으로 같은 후보를 보낸 구성원이 400과 "이미 있는 지역이에요."를 받고, 후보는 한 번만 저장됨. 변경 전 코드에서는 기본 문구로 실패(red 확인)                                       |
+| 8. 규칙 단위 테스트                 | `tests/room-rules.test.ts`                                                                                                                                                                               | 만료·날짜 범위·투표·후보·링크·생성 조건(정원 1·2·10·11·2.5·`'3'`, 기간 6·7·31·32일, 타입이 틀린 값) 포함, 1의 단위 326개 안에서 통과                                                                    |
+| 9. 정의 한 곳                       | 제품 코드(`app components hooks lib`) grep                                                                                                                                                               | `koreanToday`·만료일 계산·`round > 1 ? 1 : 2`·정원/기간 숫자 정의가 `lib/room-rules.ts`에만 있음. 같은 검사가 `0a53e39`에서는 다섯 항목 모두 잡음                                                       |
+| 10. 공백                            | `git diff --check`                                                                                                                                                                                       | 통과                                                                                                                                                                                                    |
+
+### 사용자 결정으로 받아들인 점
+
+- 서버 문구 변화(경쟁 상황·직접 API 호출에서만 보임): A7 후보 추가 단계 문구, A9 빈 이름, A11 중복 후보, A15 잘못된 링크 주소(`Invalid URL string.` 대신), A16 http(s)가 아닌 주소, A23 공백 26자(D11 순서).
+- A12(단계가 아니면서 빈 이름·중복)는 A7과 같은 단계 문구 상수를 단언해 함께 바뀝니다. 스펙 표의 A12 "새 단계 문구(A7)"와 같고, 감독이 승인했습니다(본문·이름은 그대로).
+- D6: 재투표인데 동률 후보가 없는 모임의 투표가 JS 예외 대신 기본 문구로 거절됩니다(A6, 정상 흐름에서 생기지 않는 모임).
+- D12: 화면 투표 판정에 배열이 아닌 선택이 들어오면 예외 대신 "투표할 수 없음"입니다(S16, 화면은 항상 배열을 넘김).
+- 화면 문구 변화 S4·S5(D5): 후보 시트를 연 채 1차 투표가 마감되면, 입력이 중복이거나 비어 있어도 "1차 지역 투표가 마감되어 추가할 수 없어요."가 먼저 나옵니다.
+
+### 미검증
+
+- 화면 촬영과 실제 화면 확인은 하지 않았습니다(회의 Q10). chromium-360·430 e2e 통과로 갈음했습니다.
+- 자동 검증 공백: `app/page.tsx`의 `addRegion`·`addLink`가 module 문구를 바텀시트 오류 줄에 보이는 연결(S1–S7, 특히 변화 S4·S5)과 `expired`·`final-view.tsx`의 만료일 연결은 이 문구를 직접 단언하는 e2e가 없습니다. module 판정은 `tests/room-rules.test.ts`가 덮고, 화면 연결은 코드 diff로만 확인했습니다.
+- PR CI(`Tests`)는 push 전이라 실행하지 않았습니다. 운영 D1·Cloudflare·배포는 실행하지 않았습니다.
+
 ## 2026-12-02 Cloudflare 직접 배포(PR 1): Workers 설정·마이그레이션 판정·배포 workflow·GA4·문서
 
 이슈 #22(상위 이슈 #20, 티켓 T1–T5, PR 하나). 시작 커밋 `d920eb6`에서 만든 `chore/cloudflare-deploy` 브랜치의 마지막 코드 커밋 `3c12d49`(최종 리뷰 반영)을 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다(아래 표 11). T5는 문서(`README.md`·`AGENTS.md`·`VERCEL.md`·`docs/runbook/server-migration.md`·이 절)만 바꿨고, 그 시점 검증은 코드가 같은 `e1f49a3`의 결과입니다. 티켓별 기록과 로그는 `.utmp/ticket-22-T1-summary.md`–`.utmp/ticket-22-T5-summary.md`에 있습니다(커밋하지 않음). 표 12를 뺀 나머지는 로컬 결과이며 운영 Cloudflare(D1·R2·Worker)·커스텀 도메인·GA4 수신·실제 배포 검증이 아닙니다. 운영 Cloudflare 계정·원격 D1·R2에 닿는 명령은 실행하지 않았습니다.
