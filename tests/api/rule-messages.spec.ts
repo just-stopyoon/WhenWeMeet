@@ -40,6 +40,45 @@ async function expectMessage(
     error: message,
   });
 }
+// 생성 응답 전체. id·code는 형식을 먼저 단언한 뒤 받은 값으로 채운다.
+function expectCreated(
+  room: Room,
+  host: TestAccount,
+  fields: Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode'>,
+) {
+  expect(room.id).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
+  expect(room.code).toMatch(/^[0-9A-F]{12}$/);
+  expect(room).toEqual({
+    id: room.id,
+    code: room.code,
+    ...fields,
+    host: host.name,
+    members: [host.name],
+    memberNames: { [host.name]: host.name },
+    responses: {},
+    stage: 'schedule',
+    regions: [
+      '홍대, 신촌',
+      '건대, 성수',
+      '잠실, 송파',
+      '강남, 역삼',
+      '압구정, 로데오',
+      '이태원, 한남',
+      '용산, 삼각지',
+      '신사, 논현',
+      '명동, 을지로',
+      '합정, 망원',
+      '연남',
+    ],
+    votes: {},
+    round: 1,
+    attendees: [],
+    links: [],
+    emails: {},
+  });
+}
 // 요청을 세 계정에 돌려 가며 보낸다.
 const pick = (accounts: readonly TestAccount[], index: number) =>
   accounts[index % accounts.length];
@@ -57,6 +96,8 @@ test('A19 create: 필드가 틀리면 설정 문구로 거절한다', async ({ a
     { start: '2099/01/01', end: '2099/01/14' },
     { end: 20990114 },
     { start: '2099-1-01', end: '2099-01-14' },
+    { end: '2099/01/14' },
+    { end: '2099-1-14' },
     { start: addDays(start, -1), end: addDays(start, 12) },
     { size: '3' },
     { size: 2.5 },
@@ -105,16 +146,7 @@ test('A21 create: 정원 2·10, 기간 7·31일, 시작이 오늘이면 생성�
       mode: 'most',
     });
     try {
-      expect(room).toMatchObject({
-        title,
-        start,
-        end,
-        size,
-        mode: 'most',
-        host: account.name,
-        members: [account.name],
-        stage: 'schedule',
-      });
+      expectCreated(room, account, { title, start, end, size, mode: 'most' });
     } finally {
       await action(account, { type: 'close', roomId: room.id });
     }
@@ -142,16 +174,17 @@ test('A26 create: 정규식에는 맞지만 달력에 없는 날짜도 지금은
     [accounts[0], '2099-02-29', '2099-03-07'],
   ];
   for (const [account, start, end] of created) {
+    const title = uniqueTitle('고정 달력');
     const room = await action(account, {
       type: 'create',
-      title: uniqueTitle('고정 달력'),
+      title,
       start,
       end,
       size: 3,
       mode: 'all',
     });
     try {
-      expect(room).toMatchObject({ start, end, stage: 'schedule' });
+      expectCreated(room, account, { title, start, end, size: 3, mode: 'all' });
     } finally {
       await action(account, { type: 'close', roomId: room.id });
     }
@@ -163,7 +196,10 @@ test('A26 create: 정규식에는 맞지만 달력에 없는 날짜도 지금은
   );
 });
 
-async function finalRoom(accounts: readonly TestAccount[]): Promise<Room> {
+// 방장은 accounts[1]이다. 생성 요청이 한 계정에 몰리지 않게 한다.
+async function finalRoom(
+  accounts: readonly TestAccount[],
+): Promise<{ room: Room; host: TestAccount }> {
   const [, host] = accounts;
   const ordered = [host, ...accounts.filter((account) => account !== host)];
   const prepared = await prepareRoom(ordered, { start: addDays(today(), 1) });
@@ -185,30 +221,48 @@ async function finalRoom(accounts: readonly TestAccount[]): Promise<Room> {
   );
   const final = await getRoom(host, room.id);
   expect(final.stage).toBe('final');
-  return final;
+  return { room: final, host };
 }
+const linkPayload = (room: Room, url: string) => ({
+  type: 'addLink',
+  roomId: room.id,
+  url,
+  name: '고정 링크',
+  category: 'food',
+});
 
-test('A15·A16 addLink: 잘못된 주소에 대한 workerd 응답 문구', async ({
+test('A15 addLink: URL 파싱 실패는 workerd의 new URL 예외 문구가 나간다', async ({
   accounts,
 }) => {
-  const room = await finalRoom(accounts);
+  const { room, host } = await finalRoom(accounts);
   try {
     const author = accounts[2];
-    const send = (url: string) => ({
-      type: 'addLink',
-      roomId: room.id,
-      url,
-      name: '고정 링크',
-      category: 'food',
-    });
-    // A15: workerd의 new URL 예외 문구가 그대로 나간다.
     for (const url of ['abc', '', 'http://'])
-      await expectMessage(author, send(url), 'Invalid URL string.');
-    // A16: http(s)가 아닌 주소는 기본 문구다.
-    for (const url of ['javascript:alert(1)', 'ftp://example.com/x'])
-      await expectMessage(author, send(url), '지금은 이 작업을 할 수 없어요.');
+      await expectMessage(
+        author,
+        linkPayload(room, url),
+        'Invalid URL string.',
+      );
     expect((await getRoom(author, room.id)).links).toEqual([]);
   } finally {
-    await action(accounts[1], { type: 'close', roomId: room.id });
+    await action(host, { type: 'close', roomId: room.id });
+  }
+});
+
+test('A16 addLink: http(s)가 아닌 주소는 기본 문구로 거절한다', async ({
+  accounts,
+}) => {
+  const { room, host } = await finalRoom(accounts);
+  try {
+    const author = accounts[0];
+    for (const url of ['javascript:alert(1)', 'ftp://example.com/x'])
+      await expectMessage(
+        author,
+        linkPayload(room, url),
+        '지금은 이 작업을 할 수 없어요.',
+      );
+    expect((await getRoom(author, room.id)).links).toEqual([]);
+  } finally {
+    await action(host, { type: 'close', roomId: room.id });
   }
 });

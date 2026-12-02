@@ -119,12 +119,31 @@ void test('A3 date: 오늘 이전·기간 밖 날짜는 기본 문구로 거절�
     addDays(now, 11),
   ])
     rejects(source, '방장', { type: 'date', slot: `${date}|점심` }, DEFAULT);
+  // 오늘 이후지만 기간 시작 전날. manual로 참석자 2명 검사를 비켜 시작 검사만 남긴다.
+  rejects(
+    room({
+      stage: 'date',
+      start: addDays(now, 2),
+      end: addDays(now, 15),
+      date: undefined,
+      attendees: [],
+    }),
+    '방장',
+    { type: 'date', slot: `${addDays(now, 1)}|점심`, manual: true },
+    DEFAULT,
+  );
 });
 
 void test('A4 vote: 단계·참석자·round·regionRevision이 다르면 지난 회차 문구로 거절한다', () => {
   rejects(room({ stage: 'tie' }), '방장', vote(['연남']), STALE_VOTE);
   rejects(room({ stage: 'final' }), '방장', vote(['연남']), STALE_VOTE);
   rejects(room(), '다른친구', vote(['연남']), STALE_VOTE);
+  rejects(
+    room({ attendees: ['친구', '다른친구'] }),
+    '방장',
+    vote(['연남']),
+    STALE_VOTE,
+  );
   rejects(room(), '방장', vote(['연남'], { round: 2 }), STALE_VOTE);
   rejects(room(), '방장', vote(['연남'], { round: '1' }), STALE_VOTE);
   rejects(room(), '방장', vote(['연남'], { regionRevision: 1 }), STALE_VOTE);
