@@ -126,9 +126,9 @@ PR 1을 병합한 직후 운영 D1은 비어 있어서 자동 배포가 멈춘�
 
 공통 순서는 위 "사람 작업 순서" 1–8이다. 그 뒤는 아래 "【갈림】[새로 시작] 절차"를 따른다.
 
-- **PR 2 병합 전에 문제가 생기면**: Sites가 원본이다. PR 2를 병합하지 않고 옛 주소를 그대로 둔다. 새 DB는 정리 뒤 bookmark로 비우고(`npx wrangler d1 time-travel restore DB --config dist/server/wrangler.json --bookmark <정리 뒤 bookmark>`) 연기를 공지한다(Q29).
+- **새 도메인 공개 전(시험 단계)에 문제가 생기면**: Sites가 원본이다. PR 2를 병합하지 않고 옛 주소를 그대로 둔다. 새 DB는 정리 뒤 bookmark로 비우고(`npx wrangler d1 time-travel restore DB --config dist/server/wrangler.json --bookmark <정리 뒤 bookmark>`) 연기를 공지한다(Q29). 새 DB 비우기는 이 단계에서만 한다.
 - **첫 배포의 되돌리기**: 되돌릴 이전 Worker 버전이 없다. 복구는 "PR 2를 병합하지 않고 옛 주소 유지"다.
-- **PR 2 병합 뒤에 문제가 생기면**: 새 DB가 원본이다. Sites로 돌아가지 않는다(Q29).
+- **새 도메인 공개 뒤에 문제가 생기면(PR 2 병합 전후와 관계없이)**: 새 DB가 원본이다. 새 DB를 비우지 않고, Sites로 돌아가지 않는다(Q29, [새로 시작]에서는 공개 뒤 PR 2 병합까지 최대 45일 동안 새 DB에 친구들의 모임이 쌓이므로 2026-12-02 사용자 결정으로 공개 뒤 전체에 적용).
   - 코드: `npx wrangler rollback --config dist/server/wrangler.json --message "<이유>"`로 이전 버전으로 되돌린 뒤 revert PR을 병합한다.
   - DB: 되돌리기 직전에 `npx wrangler d1 time-travel info DB --config dist/server/wrangler.json`으로 지금 bookmark를 먼저 기록해 손실 범위를 남긴다. 그다음 Time Travel(최근 30일)로 `npx wrangler d1 time-travel restore DB --config dist/server/wrangler.json --bookmark <bookmark>` 또는 `--timestamp <RFC3339 시각>`.
   - R2 백업은 migrate 직전의 전체 덤프(스키마 포함)다. `npx wrangler r2 object get whenwemeet-backup/migrate/<UTC 시각>-<SHA>.sql --remote --file <임시 폴더>/backup.sql`로 받을 수 있지만, 운영 D1에 그대로 넣으면 기존 테이블과 겹친다. Time Travel 기간을 넘겨 이 백업이 필요하면 넣는 방법을 그때 따로 정하고, 받은 파일은 끝나면 지운다.
