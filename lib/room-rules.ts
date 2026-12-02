@@ -80,3 +80,48 @@ export function createRoomError(
   if (count < PERIOD_DAYS.min || count > PERIOD_DAYS.max)
     return `기간은 ${PERIOD_DAYS.min}~${PERIOD_DAYS.max}일로 선택해 주세요.`;
 }
+
+// Same order as the server checks always had: stage first, then the input (D11).
+export function addRegionError(room: Room, name: unknown) {
+  if (room.stage !== 'region' || room.round !== 1)
+    return '1차 지역 투표가 마감되어 추가할 수 없어요.';
+  if (typeof name !== 'string') return fallback;
+  if (!name.trim()) return '지역을 입력해 주세요.';
+  if (name.length > 25) return fallback;
+  if (room.regions.includes(name.trim())) return '이미 있는 지역이에요.';
+}
+
+// Callers pass a string and a checked category (the screen state or addLinkError).
+export function linkUrlError(
+  room: Room,
+  url: string,
+  category: Room['links'][number]['category'],
+) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return '올바른 http 또는 https 링크를 입력해 주세요.';
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol))
+    return '올바른 http 또는 https 링크를 입력해 주세요.';
+  if (room.links.some((l) => l.url === parsed.href && l.category === category))
+    return '이미 추가한 링크예요.';
+}
+
+export function addLinkError(
+  room: Room,
+  link: { url: unknown; name: unknown; category: unknown },
+) {
+  const { url, name, category } = link;
+  if (
+    room.stage !== 'final' ||
+    typeof url !== 'string' ||
+    url.length > 4096 ||
+    typeof name !== 'string' ||
+    name.length > 120 ||
+    (category !== 'food' && category !== 'cafe')
+  )
+    return fallback;
+  return linkUrlError(room, url, category);
+}

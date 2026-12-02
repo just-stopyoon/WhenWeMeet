@@ -21,7 +21,12 @@ import {
   regionVoteContext,
   type RegionVoteDraft,
 } from '../lib/meeting-view';
-import { isEnded, regionVoteError } from '../lib/room-rules';
+import {
+  addRegionError,
+  isEnded,
+  linkUrlError,
+  regionVoteError,
+} from '../lib/room-rules';
 import { useKoreanToday } from '../hooks/use-korean-today';
 import { useMeetingSync } from '../hooks/use-meeting-sync';
 import { usePushNotifications } from '../hooks/use-push-notifications';
@@ -566,30 +571,20 @@ export default function Home() {
   }
   async function addRegion() {
     if (!room) return;
-    if (!input.trim()) return setError('지역을 입력해 주세요.');
-    if (room.regions.includes(input.trim()))
-      return setError('이미 있는 지역이에요.');
-    if (room.stage !== 'region' || room.round !== 1)
-      return setError('1차 지역 투표가 마감되어 추가할 수 없어요.');
+    const error = addRegionError(room, input);
+    if (error) return setError(error);
     if (await send({ type: 'region', roomId: room.id, name: input.trim() }))
       setSheet(null);
   }
   async function addLink() {
     if (!room) return;
-    let url;
-    try {
-      url = new URL(input);
-      if (!['http:', 'https:'].includes(url.protocol)) throw Error();
-    } catch {
-      return setError('올바른 http 또는 https 링크를 입력해 주세요.');
-    }
-    if (room.links.some((l) => l.url === url.href && l.category === category))
-      return setError('이미 추가한 링크예요.');
+    const error = linkUrlError(room, input, category);
+    if (error) return setError(error);
     if (
       !(await send({
         type: 'addLink',
         roomId: room.id,
-        url: url.href,
+        url: new URL(input).href,
         name: linkName.trim(),
         category,
       }))

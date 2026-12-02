@@ -1,5 +1,7 @@
 import { daysBetween, tallyRegion, type Room } from './meeting';
 import {
+  addLinkError,
+  addRegionError,
   isEnded,
   isSelectableDate,
   koreanToday,
@@ -122,19 +124,12 @@ export function applyAction(
       r.round = 1;
       r.regionRevision = (r.regionRevision ?? 0) + 1;
       break;
-    case 'region':
-      requireThat(
-        r.stage === 'region' && r.round === 1,
-        '1차 지역 투표가 마감되기 전까지만 후보를 추가할 수 있어요.',
-      );
-      requireThat(
-        typeof a.name === 'string' &&
-          a.name.trim().length > 0 &&
-          a.name.length <= 25 &&
-          !r.regions.includes(a.name.trim()),
-      );
+    case 'region': {
+      const error = addRegionError(r, a.name);
+      if (error) fail(error);
       r.regions.push((a.name as string).trim());
       break;
+    }
     case 'runoff':
       host();
       requireThat(r.stage === 'tie');
@@ -182,24 +177,16 @@ export function applyAction(
       r.stage = 'closed';
       break;
     case 'addLink': {
-      requireThat(
-        r.stage === 'final' &&
-          typeof a.url === 'string' &&
-          a.url.length <= 4096 &&
-          typeof a.name === 'string' &&
-          a.name.length <= 120 &&
-          ['food', 'cafe'].includes(a.category as string),
-      );
-      const url = new URL(a.url as string);
-      requireThat(['https:', 'http:'].includes(url.protocol));
-      requireThat(
-        !r.links.some((l) => l.url === url.href && l.category === a.category),
-        '이미 추가한 링크예요.',
-      );
+      const error = addLinkError(r, {
+        url: a.url,
+        name: a.name,
+        category: a.category,
+      });
+      if (error) fail(error);
       r.links.push({
         id: crypto.randomUUID(),
         author: user,
-        url: url.href,
+        url: new URL(a.url as string).href,
         name: a.name as string,
         category: a.category as 'food' | 'cafe',
       });

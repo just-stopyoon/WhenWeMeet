@@ -4,11 +4,14 @@ import { addDays, newRoom, type Room } from '../lib/meeting';
 import {
   PERIOD_DAYS,
   ROOM_SIZE,
+  addLinkError,
+  addRegionError,
   createRoomError,
   expiresOn,
   isEnded,
   isSelectableDate,
   koreanToday,
+  linkUrlError,
   millisecondsUntilKoreanMidnight,
   regionVoteError,
   regionVoteLimit,
@@ -19,6 +22,11 @@ const fallback = '지금은 이 작업을 할 수 없어요.';
 const staleVote = '마감되었거나 지난 회차의 투표예요. 새로 확인해 주세요.';
 const badSettings = '모임 설정을 확인해 주세요.';
 const badPeriod = '기간은 7~31일로 선택해 주세요.';
+const regionClosed = '1차 지역 투표가 마감되어 추가할 수 없어요.';
+const emptyRegion = '지역을 입력해 주세요.';
+const duplicateRegion = '이미 있는 지역이에요.';
+const badLink = '올바른 http 또는 https 링크를 입력해 주세요.';
+const duplicateLink = '이미 추가한 링크예요.';
 
 function room(): Room {
   return {
@@ -232,4 +240,122 @@ const createCases: [string, Record<string, unknown>, string | undefined][] = [
 for (const [name, change, expected] of createCases)
   void test(`createRoomError: ${name}`, () => {
     assert.equal(createRoomError({ ...valid, ...change }, today), expected);
+  });
+
+const regionCases: [string, Room, unknown, string | undefined][] = [
+  ['새 이름', room(), '새 지역', undefined],
+  ['25자', room(), '가'.repeat(25), undefined],
+  ['특수 이름', room(), '__proto__', undefined],
+  ['단계가 final', { ...room(), stage: 'final' }, '새 지역', regionClosed],
+  ['단계가 tie', { ...room(), stage: 'tie' }, '새 지역', regionClosed],
+  [
+    '재투표',
+    { ...room(), round: 2, tied: ['A', 'B'] },
+    '새 지역',
+    regionClosed,
+  ],
+  ['S4 단계가 아님 + 중복', { ...room(), stage: 'final' }, 'A', regionClosed],
+  ['S5 단계가 아님 + 빈 값', { ...room(), stage: 'final' }, '', regionClosed],
+  ['단계가 아님 + 타입 틀림', { ...room(), stage: 'tie' }, null, regionClosed],
+  ['숫자', room(), 1, fallback],
+  ['null', room(), null, fallback],
+  ['누락', room(), undefined, fallback],
+  ['배열', room(), ['새 지역'], fallback],
+  ['객체', room(), { trim: '' }, fallback],
+  ['빈 값', room(), '', emptyRegion],
+  ['공백', room(), ' \t\n', emptyRegion],
+  ['공백 25자', room(), ' '.repeat(25), emptyRegion],
+  ['A23 공백 26자', room(), ' '.repeat(26), emptyRegion],
+  ['26자', room(), '가'.repeat(26), fallback],
+  ['trim 전 26자', room(), ` ${'가'.repeat(25)}`, fallback],
+  ['A24 중복 + 공백 24개(26자)', room(), 'A' + ' '.repeat(25), fallback],
+  ['중복', room(), 'A', duplicateRegion],
+  ['trim하면 중복', room(), ' A ', duplicateRegion],
+];
+for (const [name, source, input, expected] of regionCases)
+  void test(`addRegionError: ${name}`, () => {
+    assert.equal(addRegionError(source, input), expected);
+  });
+
+function final(): Room {
+  return {
+    ...room(),
+    stage: 'final',
+    region: 'A',
+    links: [
+      {
+        id: 'link-1',
+        author: '방장',
+        url: 'https://example.com/place',
+        name: '있던 곳',
+        category: 'food',
+      },
+    ],
+  };
+}
+const urlCases: [string, string, 'food' | 'cafe', string | undefined][] = [
+  ['https', 'https://example.com/new', 'food', undefined],
+  ['http', 'http://example.com', 'cafe', undefined],
+  ['다른 분류의 같은 주소', 'https://example.com/place', 'cafe', undefined],
+  ['파싱 실패', 'abc', 'food', badLink],
+  ['빈 값', '', 'food', badLink],
+  ['호스트 없음', 'http://', 'food', badLink],
+  ['javascript', 'javascript:alert(1)', 'food', badLink],
+  ['ftp', 'ftp://example.com/x', 'food', badLink],
+  ['data', 'data:,x', 'food', badLink],
+  ['같은 분류의 같은 주소', 'https://example.com/place', 'food', duplicateLink],
+  ['href가 같은 주소', 'HTTPS://EXAMPLE.com/place', 'food', duplicateLink],
+];
+for (const [name, url, category, expected] of urlCases)
+  void test(`linkUrlError: ${name}`, () => {
+    assert.equal(linkUrlError(final(), url, category), expected);
+  });
+
+const link = {
+  url: 'https://example.com/new',
+  name: '새 곳',
+  category: 'food',
+};
+const linkCases: [string, Room, Record<string, unknown>, string | undefined][] =
+  [
+    ['기본 입력', final(), {}, undefined],
+    ['이름 빈 값', final(), { name: '' }, undefined],
+    ['이름 120자', final(), { name: '가'.repeat(120) }, undefined],
+    [
+      '주소 4096자',
+      final(),
+      { url: 'https://example.com/' + 'a'.repeat(4076) },
+      undefined,
+    ],
+    ['단계가 region', room(), {}, fallback],
+    ['단계가 tie', { ...final(), stage: 'tie' }, {}, fallback],
+    ['주소 숫자', final(), { url: 1 }, fallback],
+    ['주소 null', final(), { url: null }, fallback],
+    ['주소 누락', final(), { url: undefined }, fallback],
+    [
+      '주소 4097자',
+      final(),
+      { url: 'https://example.com/' + 'a'.repeat(4077) },
+      fallback,
+    ],
+    ['이름 숫자', final(), { name: 1 }, fallback],
+    ['이름 누락', final(), { name: undefined }, fallback],
+    ['이름 121자', final(), { name: '가'.repeat(121) }, fallback],
+    ['분류 bar', final(), { category: 'bar' }, fallback],
+    ['분류 누락', final(), { category: undefined }, fallback],
+    ['분류 배열', final(), { category: ['food'] }, fallback],
+    [
+      'A25 분류 틀림 + 주소 틀림',
+      final(),
+      { category: 'bar', url: 'abc' },
+      fallback,
+    ],
+    ['단계가 아님 + 주소 틀림', room(), { url: 'abc' }, fallback],
+    ['주소 파싱 실패', final(), { url: 'abc' }, badLink],
+    ['http(s) 아님', final(), { url: 'javascript:alert(1)' }, badLink],
+    ['중복', final(), { url: 'https://example.com/place' }, duplicateLink],
+  ];
+for (const [name, source, change, expected] of linkCases)
+  void test(`addLinkError: ${name}`, () => {
+    assert.equal(addLinkError(source, { ...link, ...change }), expected);
   });

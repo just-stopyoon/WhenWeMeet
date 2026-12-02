@@ -124,6 +124,7 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 - `lib/meeting-api.ts`: 공통 계약을 사용하는 GET/POST·JSON 파싱·HTTP 오류 변환
 - `app/api/meeting/route.ts`: 인증·세션·D1 저장·동시 업데이트 처리. 다른 출처 POST는 거절하기 전에 `lib/discard-body.ts`로 본문을 64KiB·1초 상한 안에서 읽어 버림
 - `lib/room-actions.ts`: 서버에서 실행하는 권한 및 투표 상태 전환
+- `lib/room-rules.ts`: 모임 규칙(한국 날짜·만료·날짜 범위·지역 투표·후보·링크 추가·생성 조건)의 판정과 실패 문구. 화면 미리 검사와 서버 판정이 함께 쓴다.
 - `lib/room-save.ts`: 모임 수정의 저장 루프(버전 조건부 UPDATE 최대 8회)와 성공한 시도 한 번의 알림 발송 예약
 - `lib/push-notices.ts`: 단계 전환별 받는 사람과 알림 제목·본문·여는 주소를 정하는 순수 함수
 - `lib/push-dispatch.ts`: 예약된 발송. 받는 계정의 유효한 구독을 골라 보내고 404·410 구독을 정리
@@ -178,7 +179,7 @@ npm run test:e2e
 | `npm run lint`       | `oxlint app api components hooks lib`: 앱·게이트웨이·화면·훅·공통 로직 |
 | `npm run lint:tests` | `oxlint tests`: 테스트 코드                                            |
 | `npm run lint:all`   | `oxlint .`: 위 범위와 스크립트·설정 파일을 포함한 저장소 전체          |
-| `npm test`           | Node 내장 러너의 단위 테스트 152개                                     |
+| `npm test`           | Node 내장 러너의 단위 테스트 321개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
 | `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |

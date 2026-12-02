@@ -231,7 +231,7 @@ const linkPayload = (room: Room, url: string) => ({
   category: 'food',
 });
 
-test('A15 addLink: URL 파싱 실패는 workerd의 new URL 예외 문구가 나간다', async ({
+test('A15 addLink: URL 파싱 실패는 링크 문구로 거절한다', async ({
   accounts,
 }) => {
   const { room, host } = await finalRoom(accounts);
@@ -241,7 +241,7 @@ test('A15 addLink: URL 파싱 실패는 workerd의 new URL 예외 문구가 나�
       await expectMessage(
         author,
         linkPayload(room, url),
-        'Invalid URL string.',
+        '올바른 http 또는 https 링크를 입력해 주세요.',
       );
     expect((await getRoom(author, room.id)).links).toEqual([]);
   } finally {
@@ -249,7 +249,7 @@ test('A15 addLink: URL 파싱 실패는 workerd의 new URL 예외 문구가 나�
   }
 });
 
-test('A16 addLink: http(s)가 아닌 주소는 기본 문구로 거절한다', async ({
+test('A16 addLink: http(s)가 아닌 주소는 링크 문구로 거절한다', async ({
   accounts,
 }) => {
   const { room, host } = await finalRoom(accounts);
@@ -259,7 +259,7 @@ test('A16 addLink: http(s)가 아닌 주소는 기본 문구로 거절한다', a
       await expectMessage(
         author,
         linkPayload(room, url),
-        '지금은 이 작업을 할 수 없어요.',
+        '올바른 http 또는 https 링크를 입력해 주세요.',
       );
     expect((await getRoom(author, room.id)).links).toEqual([]);
   } finally {

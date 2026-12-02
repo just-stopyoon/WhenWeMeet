@@ -8,8 +8,10 @@ import { applyAction, type UnvalidatedAction } from '../lib/room-actions';
 const DEFAULT = '지금은 이 작업을 할 수 없어요.';
 const ENDED = '종료된 모임이에요.';
 const STALE_VOTE = '마감되었거나 지난 회차의 투표예요. 새로 확인해 주세요.';
-const REGION_CLOSED =
-  '1차 지역 투표가 마감되기 전까지만 후보를 추가할 수 있어요.';
+const REGION_CLOSED = '1차 지역 투표가 마감되어 추가할 수 없어요.';
+const EMPTY_REGION = '지역을 입력해 주세요.';
+const DUPLICATE_REGION = '이미 있는 지역이에요.';
+const BAD_LINK = '올바른 http 또는 https 링크를 입력해 주세요.';
 const DUPLICATE_LINK = '이미 추가한 링크예요.';
 const today = () =>
   new Intl.DateTimeFormat('en-CA', {
@@ -186,9 +188,9 @@ void test('A8 region: 이름이 문자열이 아니면 기본 문구로 거절�
     rejects(room(), '친구', { type: 'region', name }, DEFAULT);
 });
 
-void test('A9 region: trim하면 빈 이름은 기본 문구로 거절한다', () => {
+void test('A9 region: trim하면 빈 이름은 빈 값 문구로 거절한다', () => {
   for (const name of ['', ' ', '\t\n', ' '.repeat(25)])
-    rejects(room(), '친구', { type: 'region', name }, DEFAULT);
+    rejects(room(), '친구', { type: 'region', name }, EMPTY_REGION);
 });
 
 void test('A10 region: trim 전 25자를 넘는 새 이름은 기본 문구로 거절한다', () => {
@@ -206,9 +208,9 @@ void test('A10 region: trim 전 25자를 넘는 새 이름은 기본 문구로 �
   assert.equal(added.regions.at(-1), '가'.repeat(25));
 });
 
-void test('A11 region: trim한 이름이 이미 후보에 있으면 기본 문구로 거절한다', () => {
+void test('A11 region: trim한 이름이 이미 후보에 있으면 중복 문구로 거절한다', () => {
   for (const name of ['연남', ' 연남 ', '홍대, 신촌'])
-    rejects(room(), '친구', { type: 'region', name }, DEFAULT);
+    rejects(room(), '친구', { type: 'region', name }, DUPLICATE_REGION);
 });
 
 void test('A12 region: 단계가 아니면서 빈 이름·중복이면 단계 문구가 먼저다', () => {
@@ -241,8 +243,13 @@ void test('A13 region: __proto__ 같은 특수 이름도 후보로 추가된다'
   });
 });
 
-void test('A23 region: 공백 26자는 기본 문구로 거절한다', () => {
-  rejects(room(), '친구', { type: 'region', name: ' '.repeat(26) }, DEFAULT);
+void test('A23 region: 공백 26자는 빈 값 문구로 거절한다', () => {
+  rejects(
+    room(),
+    '친구',
+    { type: 'region', name: ' '.repeat(26) },
+    EMPTY_REGION,
+  );
 });
 
 void test('A24 region: 연남과 공백 24개(26자)는 기본 문구로 거절한다', () => {
@@ -279,17 +286,14 @@ void test('A25 addLink: 분류가 틀리고 URL도 잘못되면 기본 문구다
   rejects(final(), '친구', link({ category: 'bar', url: 'abc' }), DEFAULT);
 });
 
-void test('A15 addLink: URL 파싱 실패는 지금 new URL 예외 문구가 나간다', () => {
+void test('A15 addLink: URL 파싱 실패는 링크 문구로 거절한다', () => {
   for (const url of ['abc', '', 'http://'])
-    assert.throws(() => applyAction(final(), '친구', link({ url })), {
-      name: 'TypeError',
-      message: 'Invalid URL',
-    });
+    rejects(final(), '친구', link({ url }), BAD_LINK);
 });
 
-void test('A16 addLink: http(s)가 아닌 주소는 기본 문구로 거절한다', () => {
+void test('A16 addLink: http(s)가 아닌 주소는 링크 문구로 거절한다', () => {
   for (const url of ['javascript:alert(1)', 'ftp://example.com/x', 'data:,x'])
-    rejects(final(), '친구', link({ url }), DEFAULT);
+    rejects(final(), '친구', link({ url }), BAD_LINK);
 });
 
 void test('A17 addLink: 같은 분류에 같은 href가 있으면 중복 문구로 거절한다', () => {
