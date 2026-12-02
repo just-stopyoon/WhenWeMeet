@@ -167,14 +167,8 @@ void test('A5 vote: 0개·1차 3개·재투표 2개·중복·후보 밖·배열 
   rejects(runoff, '방장', vote(['잠실, 송파'], { round: 2 }), DEFAULT);
 });
 
-void test('A6 vote: 재투표인데 tied가 없는 모임에 한 개를 고르면 지금은 JS 예외가 나간다', () => {
-  assert.throws(
-    () => applyAction(room({ round: 2 }), '방장', vote(['A'], { round: 2 })),
-    {
-      name: 'TypeError',
-      message: "Cannot read properties of undefined (reading 'includes')",
-    },
-  );
+void test('A6 vote: 재투표인데 tied가 없는 모임에 한 개를 고르면 기본 문구로 거절한다', () => {
+  rejects(room({ round: 2 }), '방장', vote(['A'], { round: 2 }), DEFAULT);
 });
 
 void test('A7 region: region 단계가 아니거나 1차가 아니면 마감 문구로 거절한다', () => {

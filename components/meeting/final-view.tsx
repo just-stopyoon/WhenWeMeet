@@ -11,7 +11,8 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { addDays, labelDate, memberLabel, type Room } from '../../lib/meeting';
+import { labelDate, memberLabel, type Room } from '../../lib/meeting';
+import { expiresOn } from '../../lib/room-rules';
 import type { LinkCategory, OpenSheet } from './types';
 import { AvatarStack, Heading } from './ui';
 
@@ -137,8 +138,7 @@ export function FinalView({
         <Plus size={18} /> {category === 'food' ? '음식점' : '카페'} 링크 추가
       </button>
       <p className="expiration">
-        이 모임은 {labelDate(addDays(room.date!.split('|')[0], 2))} 00:00에
-        사라져요.
+        이 모임은 {labelDate(expiresOn(room))} 00:00에 사라져요.
       </p>
     </main>
   );

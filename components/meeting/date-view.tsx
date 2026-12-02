@@ -1,9 +1,7 @@
 import { CalendarDays, ChevronRight } from 'lucide-react';
 import { labelDate, type Room } from '../../lib/meeting';
-import {
-  isSelectableDate,
-  type dateCandidateView,
-} from '../../lib/meeting-view';
+import type { dateCandidateView } from '../../lib/meeting-view';
+import { isSelectableDate } from '../../lib/room-rules';
 import { AvailabilityHelp, Heading } from './ui';
 
 type DateViewProps = {

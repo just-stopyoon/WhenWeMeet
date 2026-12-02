@@ -8,14 +8,14 @@ import {
   isSelectableDate,
   koreanToday,
   millisecondsUntilKoreanMidnight,
+  regionVoteError,
   regionVoteOptions,
-  validRegionVote,
-} from '../lib/meeting-view';
+} from '../lib/room-rules';
 
 const selectable = (room: Room, date: string, today: string) =>
   isSelectableDate(room, date, today);
 const canVote = (room: Room, user: string, choices: unknown) =>
-  validRegionVote(room, user, choices as string[]);
+  regionVoteError(room, user, choices) === undefined;
 const options = (room: Room) => regionVoteOptions(room);
 const todayAt = (now: Date) => koreanToday(now);
 const untilMidnight = (now: Date) => millisecondsUntilKoreanMidnight(now);
@@ -100,21 +100,14 @@ for (const [name, source, user, choices, expected] of voteCases)
     assert.equal(canVote(source, user, choices), expected);
   });
 
-const typeErrorCases: [string, unknown, string][] = [
-  ['null', null, "Cannot read properties of null (reading 'length')"],
-  [
-    'undefined',
-    undefined,
-    "Cannot read properties of undefined (reading 'length')",
-  ],
-  ['문자열', 'A', 'choices.every is not a function'],
+const typeErrorCases: [string, unknown][] = [
+  ['null', null],
+  ['undefined', undefined],
+  ['문자열', 'A'],
 ];
-for (const [name, choices, message] of typeErrorCases)
-  void test(`S16 validRegionVote: 참석자의 배열 아닌 선택(${name})은 지금 예외를 던진다`, () => {
-    assert.throws(() => canVote(room(), '방장', choices), {
-      name: 'TypeError',
-      message,
-    });
+for (const [name, choices] of typeErrorCases)
+  void test(`S16 validRegionVote: 참석자의 배열 아닌 선택(${name})은 투표할 수 없다`, () => {
+    assert.equal(canVote(room(), '방장', choices), false);
   });
 
 const clockCases: [string, string, string, number][] = [

@@ -1,5 +1,5 @@
 import { env, waitUntil } from 'cloudflare:workers';
-import { newRoom, daysBetween, type Room } from '../../../lib/meeting';
+import { newRoom, type Room } from '../../../lib/meeting';
 import type {
   MeetingError,
   MeetingResponse,
@@ -15,11 +15,12 @@ import {
   checkPushEndpoint,
   checkPushSubscription,
 } from '../../../lib/push-subscription';
+import type { UnvalidatedAction } from '../../../lib/room-actions';
 import {
+  createRoomError,
   expiresOn,
   koreanToday,
-  type UnvalidatedAction,
-} from '../../../lib/room-actions';
+} from '../../../lib/room-rules';
 import { discardBody } from '../../../lib/discard-body';
 import {
   roomSaveConflict,
@@ -296,31 +297,19 @@ export async function POST(req: Request) {
       });
     }
     if (a.type === 'create') {
-      if (
-        typeof a.title !== 'string' ||
-        !a.title.trim() ||
-        a.title.length > 60 ||
-        typeof a.start !== 'string' ||
-        typeof a.end !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(a.start) ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(a.end) ||
-        a.start < koreanToday() ||
-        !Number.isInteger(a.size) ||
-        Number(a.size) < 2 ||
-        Number(a.size) > 10 ||
-        !['all', 'most'].includes(a.mode as string)
-      )
-        throw new Error('모임 설정을 확인해 주세요.');
-      const count = daysBetween(a.start, a.end).length;
-      if (count < 7 || count > 31)
-        throw new Error('기간은 7~31일로 선택해 주세요.');
+      const { title, start, end, size, mode } = a;
+      const error = createRoomError(
+        { title, start, end, size, mode },
+        koreanToday(),
+      );
+      if (error) throw new Error(error);
       const r = newRoom(
-        a.title.trim(),
+        (title as string).trim(),
         user,
-        a.start,
-        a.end,
-        a.size as number,
-        a.mode as 'all' | 'most',
+        start as string,
+        end as string,
+        size as number,
+        mode as 'all' | 'most',
         crypto.randomUUID(),
       );
       r.code = crypto

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addDays, newRoom, type Room } from '../lib/meeting';
-import { applyAction, expiresOn } from '../lib/room-actions';
+import { applyAction } from '../lib/room-actions';
+import { expiresOn } from '../lib/room-rules';
 
 const slot = '2099-01-01|점심';
 const members = ['방장', '친구', '다른친구'];

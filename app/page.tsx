@@ -19,9 +19,9 @@ import {
   dateCandidateView,
   reconcileRegionVoteDraft,
   regionVoteContext,
-  validRegionVote,
   type RegionVoteDraft,
 } from '../lib/meeting-view';
+import { isEnded, regionVoteError } from '../lib/room-rules';
 import { useKoreanToday } from '../hooks/use-korean-today';
 import { useMeetingSync } from '../hooks/use-meeting-sync';
 import { usePushNotifications } from '../hooks/use-push-notifications';
@@ -380,9 +380,7 @@ export default function Home() {
     if (room)
       setRegionDraft({ context: regionVoteContext(room, user), choices });
   }
-  const expired = (r: Room) =>
-    r.stage === 'closed' ||
-    today >= (r.date ? addDays(r.date.split('|')[0], 2) : addDays(r.end, 1));
+  const expired = (r: Room) => isEnded(r, today);
   const notify = (s: string) => setToast(s);
   function openRoom(r: Room, as = user) {
     setEditingSchedule(false);
@@ -533,7 +531,7 @@ export default function Home() {
       notify('참석 여부를 제출했어요.');
   }
   async function vote() {
-    if (!room || !validRegionVote(room, user, regionVotes)) return;
+    if (!room || regionVoteError(room, user, regionVotes) !== undefined) return;
     if (
       await send({
         type: 'vote',
@@ -819,7 +817,9 @@ export default function Home() {
                 room={room}
                 user={user}
                 regionVotes={regionVotes}
-                validVote={validRegionVote(room, user, regionVotes)}
+                validVote={
+                  regionVoteError(room, user, regionVotes) === undefined
+                }
                 onVotesChange={setRegionVotes}
                 onVote={vote}
                 onOpenSheet={setSheet}
