@@ -1,0 +1,2 @@
+# Raw Wrangler output recorded byte for byte (trailing spaces included).
+tests/api/fixtures/migrations-list-*.txt -whitespace

@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
+import { AnalyticsTag } from '../components/analytics-tag';
 import './globals.css';
 export const metadata: Metadata = {
   icons: { icon: '/app-logo.png', apple: '/icons/apple-touch-icon.png' },
@@ -12,13 +14,16 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
   themeColor: '#ffffff',
 };
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
     <html lang="ko">
+      <head>
+        <AnalyticsTag host={(await headers()).get('host')} />
+      </head>
       <body>{children}</body>
     </html>
   );

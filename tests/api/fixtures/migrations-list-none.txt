@@ -1,0 +1,8 @@
+
+ ⛅️ wrangler 4.166.0 (update available 4.170.0)
+───────────────────────────────────────────────
+Resource location: local 
+
+Use --remote if you want to access the remote instance.
+
+✅ No migrations to apply!

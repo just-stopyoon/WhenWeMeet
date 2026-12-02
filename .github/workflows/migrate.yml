@@ -1,0 +1,57 @@
+name: Migrate
+
+# Run by hand when Deploy stops on pending migrations: backup -> confirm
+# upload -> apply -> judge again -> deploy. Order lives in scripts/release.mjs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  target:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      # main's code judges the target whatever branch the run was started on.
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - id: target
+        run: node scripts/release.mjs gate-migrate
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  migrate:
+    needs: target
+    if: needs.target.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Shared with deploy.yml; runs wait in line and are never cancelled.
+    concurrency:
+      group: cloudflare-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.target.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/release.mjs migrate "$TARGET_SHA"
+        env:
+          TARGET_SHA: ${{ needs.target.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

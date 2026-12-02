@@ -1,20 +1,67 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-02 Cloudflare 직접 배포(PR 1): Workers 설정·마이그레이션 판정·배포 workflow·GA4·문서
+
+이슈 #22(상위 이슈 #20, 티켓 T1–T5, PR 하나). 시작 커밋 `d920eb6`에서 만든 `chore/cloudflare-deploy` 브랜치의 마지막 코드 커밋 `3c12d49`(최종 리뷰 반영)을 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다(아래 표 11). T5는 문서(`README.md`·`AGENTS.md`·`VERCEL.md`·`docs/runbook/server-migration.md`·이 절)만 바꿨고, 그 시점 검증은 코드가 같은 `e1f49a3`의 결과입니다. 티켓별 기록과 로그는 `.utmp/ticket-22-T1-summary.md`–`.utmp/ticket-22-T5-summary.md`에 있습니다(커밋하지 않음). 표 12를 뺀 나머지는 로컬 결과이며 운영 Cloudflare(D1·R2·Worker)·커스텀 도메인·GA4 수신·실제 배포 검증이 아닙니다. 운영 Cloudflare 계정·원격 D1·R2에 닿는 명령은 실행하지 않았습니다.
+
+### 실행한 검사
+
+| 조건                                    | 명령                                                                                                                                                                                                                                  | 결과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. 전체 검증(티켓마다)                  | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`verify.py`)                                                                                                                                                           | 모두 `VERIFY result=PASS scope=all checks=3 failed=0`. T1 `fcb0966`: 단위 144개·Playwright 255개 통과. T2 `b6addcf`: 144개·259개. T3 `35e30a5`: 144개·274개. T4 `e1f49a3`(최종 코드): 단위 152개·Playwright 277개 통과(7.6분), 실패·건너뜀 0                                                                                                                                                                                                                                                                                                                                                                         |
+| 2. Workers 설정(T1, 시험 지점 6)        | `tests/api/build-config.spec.ts`                                                                                                                                                                                                      | 빌드한 `dist/server/wrangler.json`에 D1 `DB`/`whenwemeet-db`/ID, `migrations_dir`(상대 경로), route `whenmeet.net` 커스텀 도메인, `workers_dev: false`, `account_id` 없음, `dist/.openai` 없음. 변형(`workers_dev` 줄 삭제·값 변경, `account_id` 추가, `migrations_dir` 절대 경로) 모두 exit 1                                                                                                                                                                                                                                                                                                                       |
+| 3. 마이그레이션 판정(T2, 시험 지점 2·3) | `tests/api/migration-status.spec.ts`                                                                                                                                                                                                  | 실측 출력 3종(남음 전부·마지막 하나·없음)과 이상 입력이 계약대로 none/pending/unknown. 진입점을 임시 로컬 D1에서 0개 → 일부 → 전부 → 재실행으로 불러 `pending …`(2) → `pending 0002_…`(2) → `none`(0) → `none`(0). 판정의 표 검사를 끈 변형·틀린 진입 인자 exit 1                                                                                                                                                                                                                                                                                                                                                    |
+| 4. 배포 순서(T3, 시험 지점 4)           | `tests/api/release.spec.ts`(가짜 명령 실행기 15개)                                                                                                                                                                                    | 정상 migrate 순서·업로드 확인 실패 → 적용·배포 0회·적용 실패 → 배포 0회·자동 배포의 "남음" 멈춤·대상 판정(PR·다른 브랜치·취소·실패·다른 저장소 건너뜀). 첫 커밋 변형 4개 모두 exit 1, 리뷰 반영 변형 16회(r01–r16) 중 15회 exit 1. 살아남은 r02는 시험 오류였고 고친 뒤 같은 변형 r16이 exit 1                                                                                                                                                                                                                                                                                                                       |
+| 5. workflow YAML(T3)                    | `actionlint .github/workflows/deploy.yml .github/workflows/migrate.yml .github/workflows/test.yml`                                                                                                                                    | exit 0. 틀린 YAML(`needs: targets`) exit 1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 6. GA4(T4)                              | `tests/analytics.test.ts`, `tests/api/analytics.spec.ts`                                                                                                                                                                              | 운영 호스트 판정 21건, 이벤트 7종·값 미전송·응답 본문 보존, 테스트 서버 HTML 태그 0개, `--local-upstream whenmeet.net` 로컬 Wrangler의 실제 `/` 문서 머리에 로더·설정 각 1개. 변형(workers.dev 허용, 설정 두 번, 원본 본문 읽기, 테스트 서버 `--local-upstream` 삭제, 값 누출, `error` 조건 삭제, 주소에 쿼리, layout 4종 등) 모두 exit 1                                                                                                                                                                                                                                                                            |
+| 7. 문서 대조(T5)                        | `python3 .utmp/ticket-22-T5/check_docs.py --added-from e1f49a3 README.md AGENTS.md VERCEL.md docs/runbook/server-migration.md`                                                                                                        | exit 0. 새로 쓴 줄의 파일 경로·npm 스크립트·`node scripts/…` 명령·`npx wrangler` 하위 명령과 옵션(로컬 `--help`로 확인)·`release:`/`migration-status:` 로그 줄·workflow 이름·앱 테이블 7개 목록을 실제 파일과 대조. 틀린 경로 하나(`app/api/meeting/routes.ts`) exit 1, 틀린 옵션·로그 줄·테이블 이름·마이그레이션 파일 이름·`~` 두 개 변형도 각각 exit 1                                                                                                                                                                                                                                                            |
+| 8. runbook 확인 SQL(T5)                 | runbook의 `d1_migrations` 조회와 앱 테이블 7개 행 수 조회를 `--remote` 대신 임시 로컬 D1로 실행                                                                                                                                       | 마이그레이션 적용 뒤 `0000`–`0002` 세 이름, 7개 모두 0. 대조로 `accounts`에 1행을 넣으면 `accounts` 1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 9. 공백                                 | `git diff --check`, 새 파일은 stage 뒤 `git diff --cached --check`                                                                                                                                                                    | 모두 통과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 10. 검수 반영(T5)                       | `python3 .utmp/ticket-22-T5/check_docs.py --added-from e1f49a3 README.md AGENTS.md VERCEL.md docs/runbook/server-migration.md`, 변형 다시 실행                                                                                        | 검수 지적 6건(계정 표기, runbook 사전 요청·SHA checkout·1102·주소 이동 흐름 b·c·복구 시험 기준, R2 키 표기, 실행 계약 범위·접두어, `python3`) 반영 뒤 187개 항목 0건. 틀린 경로 exit 1, 다른 변형 5개 모두 exit 1, 접두어 줄의 설정 경로를 바꾼 변형 exit 1. 코드는 `e1f49a3`과 같아 전체 검증은 다시 돌리지 않음                                                                                                                                                                                                                                                                                                    |
+| 11. 최종 리뷰 반영                      | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`3c12d49`, `verify.py`), `actionlint` 세 workflow, `tests/api/release.spec.ts`·`tests/api/migration-status.spec.ts`·`tests/api/analytics.spec.ts`, 문서 대조 다시 실행 | `VERIFY result=PASS scope=all checks=3 failed=0`: 단위 152개·Playwright 277개 통과(7.4분), 실패·건너뜀 0. 반영: `Migrate`의 `target` job을 `ref: main`으로 checkout(실행 때 고른 브랜치의 코드가 대상 SHA를 고르지 못하게), `release.mjs`·`migration-status.mjs`와 같은 패턴의 테스트에서 Wrangler 로그 파일 끄기(`WRANGLER_WRITE_LOGS=false`), GA4 운영 흉내 서버 정리(ESRCH·SIGKILL·임시 폴더, `CLOUDFLARE_*` 제거), `release.mjs` 머리 주석, 이 표 번호. `actionlint` exit 0, 세 spec 22개 통과, 문서 대조 188개 항목 0건. 판정 진입점을 임시 로컬 D1로 돌려 로그 폴더의 파일 수 0(로그 끄기를 뺀 변형 1, exit 1) |
+| 12. PR CI                               | `Tests` workflow (PR #24, head `b3b16b1`)                                                                                                                                                                                             | 성공. run [46793615251](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46793615251): 단위 152개·Playwright 277개 통과, 실패·건너뜀 0 (2026-12-02T02:15:17Z에서 02:23:54Z). 이 줄을 더한 문서 커밋의 CI는 PR에서 다시 확인                                                                                                                                                                                                                                                                                                                                                                                  |
+
+### 일회 실측
+
+- T1: 빌드 설정 위치는 `dist/server/wrangler.json`이고, `@cloudflare/vite-plugin` 1.70.1이 `migrations_dir`를 `../../drizzle`로 다시 씁니다. Sites 플러그인을 빼자 `dist/.openai`가 사라졌습니다.
+- T2: Wrangler 4.166.0의 `d1 migrations list`는 남음이면 `Migrations to be applied:`와 `Name` 표, 없음이면 `✅ No migrations to apply!` 한 줄이었고, 재실행 출력은 바이트까지 같았습니다. `FORCE_COLOR`가 켜진 환경에서는 표가 색 코드로 감싸져서 진입점이 `FORCE_COLOR=0`을 줍니다.
+- T3: 실행기만 로컬로 바꾼 실제 Wrangler 관측에서 빈 D1 자동 배포는 `release: stopped: migrations pending (…); run the migrate workflow`로 멈췄고, migrate는 239바이트 백업 → 업로드 크기 확인 → `--force` 적용 → `migration-status: none` → `--dry-run` 배포 순서였습니다. 재실행은 배포만 했습니다.
+- T4: 커스텀 도메인 route 때문에 로컬 Wrangler가 Worker 안의 Host와 요청 URL을 늘 `whenmeet.net`으로 바꿨습니다. `--local-upstream`을 주면 로컬 주소가 유지되어, 테스트 서버와 `npm run start`에 넣었습니다(감독 결정 2026-12-02).
+
+### 받아들인 점
+
+- GA4 태그는 루트 layout에 있어 운영 호스트의 404 HTML에도 들어갑니다(옛 게이트웨이는 GET `/` 성공 응답에만). `README.md` "GA4"에 적었습니다.
+- 데이터는 [새로 시작]으로 정해(2026-12-02 사용자 결정) runbook의 [이전] 데이터 넣기 절차를 쓰지 않았습니다.
+
+### 미검증
+
+- 운영 배포: 첫 자동 배포의 예상된 멈춤, Migrate 실행(원격 `d1 export`·R2 업로드·다시 받기 확인·원격 적용·`--remote` 판정), 커스텀 도메인 연결과 `*.workers.dev` 꺼짐.
+- `workflow_run` 실물: 병합 직후 첫 자동 배포가 성공한 `Tests` 실행의 SHA로 checkout하는지. `gh api` 응답 실물(branches·runs).
+- `concurrency` 실물: 두 workflow의 줄 서기·대기 실행 대체, `workflow_dispatch` 협업자 실행.
+- 토큰 권한: Workers·D1·R2 편집만 가진 토큰으로 커스텀 도메인 배포가 되는지.
+- 운영 Host: 운영 Worker가 보는 Host가 `whenmeet.net`이라 GA4 태그가 들어가는지, GA4 실시간 수신.
+- 알림 수신: 새 도메인에서의 구독·잠금 화면 알림.
+- runbook의 운영 명령(Time Travel `info`·`restore`, `rollback`, `deployments list`, 원격 `d1 execute`, `r2 object get`): 로컬 `--help`로 하위 명령·옵션만 확인했고 실행하지 않았습니다.
+- 명령 하나가 10분 제한을 넘는 경우의 `release.mjs` 동작.
+- GA4 운영 흉내 서버 정리의 `ESRCH`·`SIGKILL` 갈래: 테스트에서는 정상 종료 경로만 지났습니다.
+- `Migrate`의 `target` job이 `main`이 아닌 브랜치에서 실행될 때 `ref: main` checkout으로 `release: stopped: migrate runs only on main`이 나는지(실제 workflow 실행 필요).
+- 사람 확인 ①–⑥(`docs/runbook/server-migration.md` "사람 확인")은 이전 작업 뒤 별도 절로 남깁니다.
+
 ## 2026-11-21 알림(Web Push): 내 차례 알림·구독 저장·service worker·알림 화면
 
 이슈 #14(티켓 T1–T5, PR 하나). 시작 커밋 `2643cce`에서 만든 `feature/push-notifications` 브랜치의 마지막 코드 커밋 `3bc8af8`(최종 리뷰 반영 `6bb055d`·`221f2f1`, 재검수 반영 `3bc8af8`)을 macOS, Node 24.3.0, Playwright 1.63.0, Chromium 153.0.8010.12에서 확인했습니다. 티켓별 기록과 로그는 `.utmp/ticket-14-T1-summary.md`–`.utmp/ticket-14-T5-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과이며 원격 CI·Vercel 게이트웨이·실제 배포·실제 푸시 수신 검증이 아닙니다.
 
 ### 실행한 검사
 
-| 조건              | 명령                                                                                                                                                                                          | 결과                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. 전체 검증      | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`3bc8af8`, `verify.py`)                                                                                                        | `VERIFY result=PASS scope=all checks=3 failed=0`. 단위 136개 통과, Playwright 252개 통과(7.7분), 실패·flaky 0                                                                                                                                                                                                                                                                                                                                                 |
-| 1. 새 테스트      | 위 `test:all` 출력                                                                                                                                                                            | 검사 지점 1–2: `tests/web-push.test.ts`·`push-notices.test.ts`·`push-store.test.ts`·`push-dispatch.test.ts`, 3: `tests/api/push.spec.ts`·`push-dispatch.spec.ts`·`service-worker.spec.ts`, 4: `tests/api/gateway.spec.ts`의 `/sw.js` 5개, 5: `tests/e2e/push-ui.spec.ts`(30개 × 360·430)·`service-worker.spec.ts`·`room-entry.spec.ts`(단계별 필수값·링크 주소·달력 날짜 9개 포함) 모두 통과. 최종 리뷰 회귀: `tests/web-push.test.ts`의 구독별 10초 결과 1개 |
-| 1. 외부 발송 0회  | `awk '$0 == "WEB_PUSH_SEND_BLOCKED_AT_START" { start = 1 } /WEB_PUSH_NETWORK_ATTEMPT/ { network++ } END { exit !(start && network == 0) }' test-artifacts/server.log` (위와 같은 실행의 로그) | exit 0. 차단 시작 줄 1, 실제 네트워크 시도 줄 0, 차단된 시도 1(R9 양성 대조), 발송 완료 1. 거짓 통과 검사: 시작 줄을 뺀 로그·네트워크 줄을 더한 로그에서 각각 exit 1                                                                                                                                                                                                                                                                                          |
-| 1. 로그인 시도 수 | 같은 실행의 임시 D1을 읽기 전용으로 1초마다 복사해 `attempts` 표를 읽음                                                                                                                       | 같은 IP 로그인·회원가입 합계 44회(서버 한도 50, 한도·검사는 바꾸지 않음)                                                                                                                                                                                                                                                                                                                                                                                      |
+| 조건              | 명령                                                                                                                                                                                          | 결과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. 전체 검증      | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`3bc8af8`, `verify.py`)                                                                                                        | `VERIFY result=PASS scope=all checks=3 failed=0`. 단위 136개 통과, Playwright 252개 통과(7.7분), 실패·flaky 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 1. 새 테스트      | 위 `test:all` 출력                                                                                                                                                                            | 검사 지점 1–2: `tests/web-push.test.ts`·`push-notices.test.ts`·`push-store.test.ts`·`push-dispatch.test.ts`, 3: `tests/api/push.spec.ts`·`push-dispatch.spec.ts`·`service-worker.spec.ts`, 4: `tests/api/gateway.spec.ts`의 `/sw.js` 5개, 5: `tests/e2e/push-ui.spec.ts`(30개 × 360·430)·`service-worker.spec.ts`·`room-entry.spec.ts`(단계별 필수값·링크 주소·달력 날짜 9개 포함) 모두 통과. 최종 리뷰 회귀: `tests/web-push.test.ts`의 구독별 10초 결과 1개                                                                                                                                                                                                                                                                                                                                        |
+| 1. 외부 발송 0회  | `awk '$0 == "WEB_PUSH_SEND_BLOCKED_AT_START" { start = 1 } /WEB_PUSH_NETWORK_ATTEMPT/ { network++ } END { exit !(start && network == 0) }' test-artifacts/server.log` (위와 같은 실행의 로그) | exit 0. 차단 시작 줄 1, 실제 네트워크 시도 줄 0, 차단된 시도 1(R9 양성 대조), 발송 완료 1. 거짓 통과 검사: 시작 줄을 뺀 로그·네트워크 줄을 더한 로그에서 각각 exit 1                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 1. 로그인 시도 수 | 같은 실행의 임시 D1을 읽기 전용으로 1초마다 복사해 `attempts` 표를 읽음                                                                                                                       | 같은 IP 로그인·회원가입 합계 44회(서버 한도 50, 한도·검사는 바꾸지 않음)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 1. PR CI          | `Tests` workflow                                                                                                                                                                              | 성공. 첫 실행 run [44913397386](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/44913397386)(head `3891840`, 코드 최종) 단위 136개·Playwright 252개 통과, 건너뜀 0, CDP 합성 push 테스트도 Linux에서 두 폭 통과. 문서만 바꾼 `0f50e90`의 run [44915267730](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/44915267730) 1차 시도는 `tests/api/push.spec.ts` "세션이 없으면 401, 다른 Origin이면 403이다" 1건이 실패(해지 요청 200 기대, 503 받음, 단언 실패), 251개 통과. 서버 로그는 바로 앞 다른 Origin 403 뒤 `POST /api/meeting 503 Service Unavailable (2ms)`이고 원인 줄은 없어 이슈 #13과 같은 모양입니다(원인 미확인). 로컬에서 이 테스트만 5번 반복해 5번 통과(`.utmp/ci-15c-isolated/run.log`), 같은 run 2차 시도(전체 재실행)는 단위 136개·Playwright 252개 통과로 성공 |
-| 2. 게이트웨이     | `node --check api/gateway.js && node scripts/build-vercel.mjs` (`3bc8af8`)                                                                                                                    | exit 0                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| 4. 공백           | `git diff --check 2643cce...HEAD`, 새 파일은 stage 뒤 `git diff --cached --check`                                                                                                             | 모두 통과                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 2. 게이트웨이     | `node --check api/gateway.js && node scripts/build-vercel.mjs` (`3bc8af8`)                                                                                                                    | exit 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 4. 공백           | `git diff --check 2643cce...HEAD`, 새 파일은 stage 뒤 `git diff --cached --check`                                                                                                             | 모두 통과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ### 일회 실측(검사 지점 6)
 
@@ -75,12 +122,12 @@
 
 2026-11-21 PR #15를 연 뒤 사용자가 이 Mac의 Chrome 두 계정(A 기본 프로필, B 다른 프로필·시크릿 창)으로 확인했습니다. 감독이 이슈 R8 절차대로 `npm run build` → 로컬 D1에 `0000`·`0001`·`0002` 적용(모두 exit 0) → `npx wrangler dev --config dist/server/wrangler.json --port 8787`(발송 차단 설정 없음, 실제 푸시 서비스로 발송)을 띄웠고, macOS 26.6.2입니다. 로컬 D1만 썼습니다.
 
-| 항목 | 결과 |
-|---|---|
-| 1. 켜기: 모임 만든 직후 바텀시트 [알림 켜기] → 권한 허용 → "알림 켜짐" | 통과 |
+| 항목                                                                              | 결과 |
+| --------------------------------------------------------------------------------- | ---- |
+| 1. 켜기: 모임 만든 직후 바텀시트 [알림 켜기] → 권한 허용 → "알림 켜짐"            | 통과 |
 | 2. 양성: A 먼저 제출 → B 참가·마지막 제출 → A가 일정 마감 알림(제목 방 이름) 수신 | 통과 |
-| 3. 열기: 알림을 눌러 A의 창에서 그 모임 열림 | 통과 |
-| 4. 음성: A 끄기 → 새 모임에서 같은 순서 → A 미수신 | 통과 |
+| 3. 열기: 알림을 눌러 A의 창에서 그 모임 열림                                      | 통과 |
+| 4. 음성: A 끄기 → 새 모임에서 같은 순서 → A 미수신                                | 통과 |
 
 - 사용자 답 원문: "모두 잘 돼". Chrome 158.0.8127.36 (공식 빌드) (arm64). 항목별 세부 화면은 기록되지 않았습니다.
 
@@ -124,11 +171,11 @@
 
 ### 바꾼 것
 
-| 패키지 | 전 | 후 |
-| --- | --- | --- |
-| `wrangler` | 4.92.0 | 4.166.0 |
+| 패키지                      | 전           | 후           |
+| --------------------------- | ------------ | ------------ |
+| `wrangler`                  | 4.92.0       | 4.166.0      |
 | `@cloudflare/workers-types` | 4.20260515.1 | 5.20261121.1 |
-| `@cloudflare/vite-plugin` | 1.37.1 | 1.70.1 |
+| `@cloudflare/vite-plugin`   | 1.37.1       | 1.70.1       |
 
 - `wrangler` 4.166.0은 `@cloudflare/workers-types` ^5를 peer로 요구합니다. 4.x를 두면 npm이 설치를 거절합니다(ERESOLVE).
 - 플러그인을 1.37.1로 두고 위 둘만 올리는 조합도 시험했습니다. 설치·타입 검사·빌드는 되고 빌드 산출물도 `649a8fd`와 같았습니다. 하지만 플러그인 1.37.1이 `dist/server/wrangler.json`에 쓰는 `legacy_env: true`를 `wrangler` 4.166.0이 `The "legacy_env" field is no longer supported` 오류로 거절해, 테스트 서버의 `wrangler d1 execute`와 `npm run start`가 뜨지 않았습니다. 공식 릴리스 기준으로 `legacy_env` 제거는 [`wrangler` 4.111.0](https://github.com/cloudflare/workers-sdk/releases/tag/wrangler@4.111.0), 끊긴 GET·HEAD 자동 재시도는 [4.129.1](https://github.com/cloudflare/workers-sdk/releases/tag/wrangler@4.129.1)입니다. [4.114.0](https://github.com/cloudflare/workers-sdk/releases/tag/wrangler@4.114.0)부터 자동 리다이렉트로 읽은 설정에는 예외가 있지만, 이 저장소는 `--config dist/server/wrangler.json`으로 설정을 명시하므로 이 경로에서는 둘을 같이 만족하는 버전이 없습니다. 패키지 문구 조사(npm 배포본 표본)로는 거절 문구가 4.110.0에 없고 4.115.0에 있었고, 재시도 코드는 4.125.0에 없고 4.130.0에 있었습니다. 실제로 실행한 버전은 4.92.0과 4.166.0뿐입니다.
@@ -136,43 +183,43 @@
 
 ### 실행한 검사
 
-| 조건 | 명령 | 결과 |
-| --- | --- | --- |
-| 전체 검증 | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`b68d9f3`) | 셋 다 exit 0. 단위 50개 통과, Playwright 136개 통과(2.2분) |
-| 빌드 산출물 비교 | `649a8fd` 임시 워크트리(`npm ci`)와 설정 변경 작업 트리에서 각각 `npm run build`, `dist/server/wrangler.json`·서버 `.map` 수 비교 | 아래 표의 차이만 있음. 변형(차이를 하나도 허용하지 않는 비교, 같은 작업 트리)은 exit 1 |
-| 로컬 실행 | 설정 변경 작업 트리에서 `npm run build` → `npm run start` 뒤 `GET /`·`/api/meeting`·`/sw.js` | 2초 안에 응답. `/` 200, `/api/meeting` 200(`{"user":"","rooms":[]}`), `/sw.js` 404(`649a8fd`에 파일 없음). `.openai/hosting.json` `d1`은 `DB`, `vite.config.ts`의 `binding: d1`, 산출물 D1 바인딩 `DB` |
-| 공백 | `git diff --check origin/main...HEAD` | 통과 |
+| 조건             | 명령                                                                                                                              | 결과                                                                                                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 전체 검증        | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`b68d9f3`)                                                         | 셋 다 exit 0. 단위 50개 통과, Playwright 136개 통과(2.2분)                                                                                                                                             |
+| 빌드 산출물 비교 | `649a8fd` 임시 워크트리(`npm ci`)와 설정 변경 작업 트리에서 각각 `npm run build`, `dist/server/wrangler.json`·서버 `.map` 수 비교 | 아래 표의 차이만 있음. 변형(차이를 하나도 허용하지 않는 비교, 같은 작업 트리)은 exit 1                                                                                                                 |
+| 로컬 실행        | 설정 변경 작업 트리에서 `npm run build` → `npm run start` 뒤 `GET /`·`/api/meeting`·`/sw.js`                                      | 2초 안에 응답. `/` 200, `/api/meeting` 200(`{"user":"","rooms":[]}`), `/sw.js` 404(`649a8fd`에 파일 없음). `.openai/hosting.json` `d1`은 `DB`, `vite.config.ts`의 `binding: d1`, 산출물 D1 바인딩 `DB` |
+| 공백             | `git diff --check origin/main...HEAD`                                                                                             | 통과                                                                                                                                                                                                   |
 
 빌드 산출물(`dist/server/wrangler.json`) 차이:
 
-| 항목 | `649a8fd` 빌드 | 설정 변경 작업 트리 빌드 |
-| --- | --- | --- |
-| `compatibility_date` | 2026-05-15 | 2026-05-15 |
-| `compatibility_flags`, `main`, `assets`, D1 `binding`·`database_name`·`database_id` | | 같음 |
-| 서버 `.map` 파일 | 0개 | 0개 |
-| `upload_source_maps` | 없음 | `false` |
-| D1 `migrations_dir` | 없음 | `../../migrations` |
-| `legacy_env` | `true` | 없음 |
-| `agent_memory`, `connect`, `k2` / `exports` | 없음 | 빈 배열 / 빈 객체 |
+| 항목                                                                                | `649a8fd` 빌드 | 설정 변경 작업 트리 빌드 |
+| ----------------------------------------------------------------------------------- | -------------- | ------------------------ |
+| `compatibility_date`                                                                | 2026-05-15     | 2026-05-15               |
+| `compatibility_flags`, `main`, `assets`, D1 `binding`·`database_name`·`database_id` |                | 같음                     |
+| 서버 `.map` 파일                                                                    | 0개            | 0개                      |
+| `upload_source_maps`                                                                | 없음           | `false`                  |
+| D1 `migrations_dir`                                                                 | 없음           | `../../migrations`       |
+| `legacy_env`                                                                        | `true`         | 없음                     |
+| `agent_memory`, `connect`, `k2` / `exports`                                         | 없음           | 빈 배열 / 빈 객체        |
 
 ### 업그레이드 전·후 재현
 
 `scripts/test-server.mjs`(4317 포트, 임시 D1)를 띄우고, 다른 출처 POST(70000B, #13의 64KiB 상한을 넘김) 뒤 정적 청크(`layout-segment-context-*.js`)를 GET했습니다. 2.5초 안에 끝나지 않으면 "멈춤"으로 세고 다른 요청을 하나 보냈습니다. 같은 POST 뒤 같은 출처 POST(빈 닉네임 로그인, 정상이면 400)의 상태도 셌습니다. 각 20회입니다. 전은 `649a8fd` 임시 워크트리, 후는 설정 변경 작업 트리입니다.
 
-| 측정 | 전 (4.92.0) | 후 (4.166.0) |
-| --- | --- | --- |
-| 청크 GET 멈춤 | 20/20 (2510–2523ms, 다른 요청 뒤에야 200) | 0/20 (2–5ms, 모두 200) |
-| 다음 같은 출처 POST | 503 20/20 ("Your worker restarted mid-request…") | 400 20/20 |
+| 측정                | 전 (4.92.0)                                      | 후 (4.166.0)           |
+| ------------------- | ------------------------------------------------ | ---------------------- |
+| 청크 GET 멈춤       | 20/20 (2510–2523ms, 다른 요청 뒤에야 200)        | 0/20 (2–5ms, 모두 200) |
+| 다음 같은 출처 POST | 503 20/20 ("Your worker restarted mid-request…") | 400 20/20              |
 
 판정 변형(멈춤 기준 1ms)은 더 이른 상태(`649a8fd`에 `package.json`·`package-lock.json` 업그레이드만 얹은 작업 트리, 4.166.0)에서 돌렸고 5/5를 멈춤으로 세어 exit 1이었습니다.
 
 ### npm audit
 
-| lock | 결과 |
-| --- | --- |
-| `649a8fd` | 17건(낮음 1·중간 3·높음 10·치명 3) |
-| 플러그인 1.37.1 유지 조합(쓰지 않음) | 17건(낮음 1·중간 5·높음 8·치명 3) |
-| `b68d9f3` | 10건(중간 3·높음 4·치명 3) |
+| lock                                 | 결과                               |
+| ------------------------------------ | ---------------------------------- |
+| `649a8fd`                            | 17건(낮음 1·중간 3·높음 10·치명 3) |
+| 플러그인 1.37.1 유지 조합(쓰지 않음) | 17건(낮음 1·중간 5·높음 8·치명 3)  |
+| `b68d9f3`                            | 10건(중간 3·높음 4·치명 3)         |
 
 남은 10건은 vite, react-server-dom-webpack, tinypool 등 이번 범위 밖 패키지입니다.
 
@@ -190,13 +237,13 @@
 
 ### 실행한 검사
 
-| 조건 | 명령 | 결과 |
-| --- | --- | --- |
-| 전체 검증 | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`dc26cc5`, 이 문서 수정만 커밋 전) | 셋 다 exit 0. 단위 50개 통과, Playwright 136개 통과(2.2분). `ec668ff`에서도 같은 결과 |
-| 회귀 테스트 수정 전 실패 | `npx playwright test --project=api tests/api/auth.spec.ts -g '본문이 큰 다른 출처'` (`2643cce` 작업 트리, 테스트만 추가) | exit 1. 첫 회차에서 `Expected: 413`, `Received: 503` |
-| 상한 단위 테스트 수정 전 실패(1차) | `npm test` (`6eee327` 작업 트리, `discardBody`가 `arrayBuffer()` 동작) | 바이트 상한·시간 상한 테스트 2개가 5초 시간 초과로 실패 |
-| 상한 단위 테스트 수정 전 실패(2차) | `npm test` (`f866de0` 작업 트리, 새 테스트와 `8ae779d`의 기본 reader 구현) | 7개 중 6개 실패: 이미 잠긴 본문에서 `TypeError: ReadableStream is locked`, 읽기 오류 뒤 `locked` true, 바이트 소스에 BYOB 요청이 오지 않아 읽은 바이트 0 |
-| 공백 | `git diff --check origin/main...HEAD`, 새 파일은 stage 뒤 `git diff --cached --check` | 통과 |
+| 조건                               | 명령                                                                                                                     | 결과                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 전체 검증                          | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`dc26cc5`, 이 문서 수정만 커밋 전)                        | 셋 다 exit 0. 단위 50개 통과, Playwright 136개 통과(2.2분). `ec668ff`에서도 같은 결과                                                                    |
+| 회귀 테스트 수정 전 실패           | `npx playwright test --project=api tests/api/auth.spec.ts -g '본문이 큰 다른 출처'` (`2643cce` 작업 트리, 테스트만 추가) | exit 1. 첫 회차에서 `Expected: 413`, `Received: 503`                                                                                                     |
+| 상한 단위 테스트 수정 전 실패(1차) | `npm test` (`6eee327` 작업 트리, `discardBody`가 `arrayBuffer()` 동작)                                                   | 바이트 상한·시간 상한 테스트 2개가 5초 시간 초과로 실패                                                                                                  |
+| 상한 단위 테스트 수정 전 실패(2차) | `npm test` (`f866de0` 작업 트리, 새 테스트와 `8ae779d`의 기본 reader 구현)                                               | 7개 중 6개 실패: 이미 잠긴 본문에서 `TypeError: ReadableStream is locked`, 읽기 오류 뒤 `locked` true, 바이트 소스에 BYOB 요청이 오지 않아 읽은 바이트 0 |
+| 공백                               | `git diff --check origin/main...HEAD`, 새 파일은 stage 뒤 `git diff --cached --check`                                    | 통과                                                                                                                                                     |
 
 새 테스트는 `tests/api/auth.spec.ts` "본문이 큰 다른 출처 요청을 거절한 뒤에도 다음 요청이 처리된다"(5000B 패딩을 넣은 5030B JSON 다른 출처 403 직후 20001자 POST가 413인지 20쌍)와 `tests/discard-body.test.ts` 8개(본문 없음, 상한 아래 EOF, 정확히 64KiB 뒤 멈춤, 1MiB 본문, 1B 뒤 멈춤, 읽기 오류, 이미 잠긴 본문, 바이트 스트림 아님)입니다. 단위 테스트는 각 경우에 읽은 바이트 수, 취소 여부, 끝난 뒤 `body.locked`를 단언합니다. 기존 테스트의 기대값·이름·fixture는 바꾸지 않았습니다.
 
@@ -204,14 +251,14 @@
 
 진단 재현 루프(다른 출처 POST 바로 다음 같은 출처 POST, Node `fetch`, 본문은 지정 바이트의 JSON)로 다음 요청의 503 수를 셌습니다.
 
-| 방법 (측정 상태) | 403 본문 0B·300B | 403 본문 5000B·20001B | 그 밖 |
-| --- | --- | --- | --- |
-| 수정 없음 (`2643cce` 작업 트리) | 0/200 | 199/200 | |
-| `req.body?.cancel()` (`2643cce` 작업 트리) | 0/400 | 399/400 | |
-| `req.arrayBuffer()` (`2643cce` 작업 트리, `6eee327`과 같은 코드) | 0/400 | 0/400 | |
-| 청크 단위 상한 (`6eee327` 작업 트리, `8ae779d`와 같은 코드) | | 0/400 | 60000B·65536B 각 0/200, 70000B·131072B 각 200/200 |
-| BYOB 정확 상한 (`f866de0` 작업 트리, `ec668ff`와 같은 코드) | | 0/400 | 60000B·65536B·65537B 각 0/200, 70000B 200/200 |
-| 같은 코드, 403 응답도 셈 | | | 65535B·65536B·65537B 각 403 200/200, 다음 요청 503 0/200 |
+| 방법 (측정 상태)                                                 | 403 본문 0B·300B | 403 본문 5000B·20001B | 그 밖                                                    |
+| ---------------------------------------------------------------- | ---------------- | --------------------- | -------------------------------------------------------- |
+| 수정 없음 (`2643cce` 작업 트리)                                  | 0/200            | 199/200               |                                                          |
+| `req.body?.cancel()` (`2643cce` 작업 트리)                       | 0/400            | 399/400               |                                                          |
+| `req.arrayBuffer()` (`2643cce` 작업 트리, `6eee327`과 같은 코드) | 0/400            | 0/400                 |                                                          |
+| 청크 단위 상한 (`6eee327` 작업 트리, `8ae779d`와 같은 코드)      |                  | 0/400                 | 60000B·65536B 각 0/200, 70000B·131072B 각 200/200        |
+| BYOB 정확 상한 (`f866de0` 작업 트리, `ec668ff`와 같은 코드)      |                  | 0/400                 | 60000B·65536B·65537B 각 0/200, 70000B 200/200            |
+| 같은 코드, 403 응답도 셈                                         |                  |                       | 65535B·65536B·65537B 각 403 200/200, 다음 요청 503 0/200 |
 
 `cancel()`은 효과가 없었습니다. 첫 검수에서 `arrayBuffer()`가 거절할 본문을 상한 없이 모으고 멈춘 요청의 403을 미룬다는 지적을 받아 64KiB(진단 크기 20001B와 20000자 본문 최대 60000B를 덮음)·1초 상한을 두었습니다. 재검수에서 상한 뒤에도 다음 청크를 통째로 읽고, 이미 잠긴 본문에서 400이 되고, reader를 해제하지 않는다는 지적을 받았습니다. 그래서 BYOB reader로 남은 예산만큼만 읽고, 획득 실패·바이트 스트림 아님은 건드리지 않고 403으로 돌아가며, 직접 잡은 reader는 항상 해제하도록 바꿨습니다. 로컬 workerd의 요청 본문도 BYOB 읽기를 지원합니다. 지원하지 않았다면 본문을 읽지 않고 돌아가 5000B에서 503이 났을 것입니다.
 
@@ -219,15 +266,15 @@
 
 변형을 하나씩 적용했습니다. 변형 전과 되돌린 뒤 모두 `test -z "$(git status --porcelain --untracked-files=all)"`가 성공했습니다. 상한 변형은 `93cf835`(코드는 `ec668ff`와 같음)에서 돌렸고, 남은 예산 관련 두 변형은 `dc26cc5`의 테스트를 얹은 작업 트리에서 돌렸습니다.
 
-| 변형 (`lib/discard-body.ts`) | `npm test` 결과 |
-| --- | --- |
-| 바이트 계산 제거(`left -=` 삭제) | exit 1. "상한보다 큰 본문" 1048576B 읽음, "정확히 상한만큼" 1002ms로 시간 초과까지 기다림 |
-| 남은 예산 무시(항상 16KiB 버퍼 전체 읽기) | exit 1. "상한보다 큰 본문" 66000B 읽음 |
-| 시간 상한 제거(타이머가 끝내지 않음) | exit 1. "멈춘 본문" 5초 시간 초과 |
-| `releaseLock()` 제거 | exit 1. 잠금 단언 5개 실패 |
-| `cancel()` 제거 | exit 1. 멈춤·상한 초과·정확히 상한 3개 실패 |
+| 변형 (`lib/discard-body.ts`)                                     | `npm test` 결과                                                                                           |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 바이트 계산 제거(`left -=` 삭제)                                 | exit 1. "상한보다 큰 본문" 1048576B 읽음, "정확히 상한만큼" 1002ms로 시간 초과까지 기다림                 |
+| 남은 예산 무시(항상 16KiB 버퍼 전체 읽기)                        | exit 1. "상한보다 큰 본문" 66000B 읽음                                                                    |
+| 시간 상한 제거(타이머가 끝내지 않음)                             | exit 1. "멈춘 본문" 5초 시간 초과                                                                         |
+| `releaseLock()` 제거                                             | exit 1. 잠금 단언 5개 실패                                                                                |
+| `cancel()` 제거                                                  | exit 1. 멈춤·상한 초과·정확히 상한 3개 실패                                                               |
 | `while (left > 0)`을 `while (true)` 또는 `while (left >= 0)`으로 | exit 0. 예산이 0이면 길이 0의 BYOB 읽기가 TypeError로 바로 거절되어 같은 취소 경로로 가는 등가 변형입니다 |
-| (보강 전 테스트) 남은 예산 무시 | 1KiB 단위 테스트 소스에서는 통과해, 큰 본문 테스트를 1000B 조각으로 보내도록 고쳤습니다(`dc26cc5`) |
+| (보강 전 테스트) 남은 예산 무시                                  | 1KiB 단위 테스트 소스에서는 통과해, 큰 본문 테스트를 1000B 조각으로 보내도록 고쳤습니다(`dc26cc5`)        |
 
 본문 비우기 제거(`await discardBody(req)` 삭제, `8ae779d` 작업 트리) 변형은 회귀 테스트가 항상 잡지는 못했습니다.
 
@@ -250,12 +297,12 @@
 
 ### 실행한 검사
 
-| 조건 | 명령 | 결과 |
-| --- | --- | --- |
-| 1. 전체 검증 | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`6e7b438`) | 셋 다 exit 0. 단위 42개 통과, Playwright 135개 통과(2.1분) |
-| 1. 새 테스트 | 위 `test:all` 출력 | `tests/api/webapp.spec.ts` "홈 화면 앱 메타·앱 정보·아이콘이 HTML과 응답에서 일치한다", `tests/api/gateway.spec.ts`의 "vercel.json은 앱 정보·아이콘 경로를 정확한 게이트웨이 경로로 넘긴다"·"게이트웨이는 앱 정보·아이콘 경로를 고정 원본에 no-store로 넘기고 POST를 막는다"·"게이트웨이는 비슷하지만 허용하지 않은 경로를 404로 막는다" 모두 통과 |
-| 2. 게이트웨이 | `node --check api/gateway.js && node scripts/build-vercel.mjs` (`6e7b438`) | exit 0 |
-| 4. 공백 | `git diff --check 0820b95...HEAD` (`6e7b438`), 새 파일은 stage 뒤 `git diff --cached --check` | 모두 통과 |
+| 조건          | 명령                                                                                          | 결과                                                                                                                                                                                                                                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. 전체 검증  | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`6e7b438`)                     | 셋 다 exit 0. 단위 42개 통과, Playwright 135개 통과(2.1분)                                                                                                                                                                                                                                                                                         |
+| 1. 새 테스트  | 위 `test:all` 출력                                                                            | `tests/api/webapp.spec.ts` "홈 화면 앱 메타·앱 정보·아이콘이 HTML과 응답에서 일치한다", `tests/api/gateway.spec.ts`의 "vercel.json은 앱 정보·아이콘 경로를 정확한 게이트웨이 경로로 넘긴다"·"게이트웨이는 앱 정보·아이콘 경로를 고정 원본에 no-store로 넘기고 POST를 막는다"·"게이트웨이는 비슷하지만 허용하지 않은 경로를 404로 막는다" 모두 통과 |
+| 2. 게이트웨이 | `node --check api/gateway.js && node scripts/build-vercel.mjs` (`6e7b438`)                    | exit 0                                                                                                                                                                                                                                                                                                                                             |
+| 4. 공백       | `git diff --check 0820b95...HEAD` (`6e7b438`), 새 파일은 stage 뒤 `git diff --cached --check` | 모두 통과                                                                                                                                                                                                                                                                                                                                          |
 
 기존 테스트의 기대값·이름·fixture는 바꾸지 않았고, 기존 테스트 실패는 없었습니다.
 
@@ -263,17 +310,17 @@
 
 `6e7b438`을 기준으로 변형을 하나씩 적용하고 해당 새 spec만 `npx playwright test --project=api <spec>`로 돌렸습니다(테스트 서버는 실행마다 새로 빌드, 떠 있는 서버 재사용 없음). 변형 전과 되돌린 뒤 모두 `test -z "$(git status --porcelain --untracked-files=all)"`가 성공했고, 되돌린 뒤 같은 명령은 모두 exit 0이었습니다.
 
-| 변형 | exit | 실패한 테스트와 메시지 |
-| --- | --- | --- |
-| manifest `display`를 "browser"로 | 1 | webapp.spec.ts: `toMatchObject`에서 `"display": "standalone"` 기대, `"browser"` 받음 |
-| `public/icons/icon-512.png` 삭제 | 1 | webapp.spec.ts: `/icons/icon-512.png status` Expected 200, Received 404 |
-| HTML manifest `href`만 `/manifest-other.webmanifest`로 | 1 | webapp.spec.ts: Expected `.../manifest.webmanifest`, Received `.../manifest-other.webmanifest` |
-| `vercel.json` icon-512 rewrite의 destination 파일명을 `icon-512x.png`로 | 1 | gateway.spec.ts "vercel.json은…": destination 문자열 차이, "게이트웨이는…no-store…": `/icons/icon-512.png` Expected 200, Received 404 |
-| 게이트웨이 허용 목록에서 `/manifest.webmanifest` 삭제 | 1 | gateway.spec.ts "게이트웨이는…no-store…": `/manifest.webmanifest` Expected 200, Received 404 |
-| (검수) 받은 HTML의 manifest 링크를 주석으로 감쌈 | 1 | webapp.spec.ts: `Expected one tag with rel="manifest".` |
-| (검수) 받은 HTML의 manifest 링크 속성을 작은따옴표로 | 0 | 브라우저와 같이 링크를 찾아 통과(기대대로) |
-| (검수) manifest의 maskable `src`를 `/icons/icon-512.png`로 | 1 | webapp.spec.ts: `maskable 512x512` Expected `.../icon-maskable-512.png`, Received `.../icon-512.png` |
-| (검수) 192 아이콘의 선언 `type`을 `text/plain`으로 | 1 | webapp.spec.ts: `any 192x192` Expected `image/png`, Received `text/plain` |
+| 변형                                                                    | exit | 실패한 테스트와 메시지                                                                                                                |
+| ----------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| manifest `display`를 "browser"로                                        | 1    | webapp.spec.ts: `toMatchObject`에서 `"display": "standalone"` 기대, `"browser"` 받음                                                  |
+| `public/icons/icon-512.png` 삭제                                        | 1    | webapp.spec.ts: `/icons/icon-512.png status` Expected 200, Received 404                                                               |
+| HTML manifest `href`만 `/manifest-other.webmanifest`로                  | 1    | webapp.spec.ts: Expected `.../manifest.webmanifest`, Received `.../manifest-other.webmanifest`                                        |
+| `vercel.json` icon-512 rewrite의 destination 파일명을 `icon-512x.png`로 | 1    | gateway.spec.ts "vercel.json은…": destination 문자열 차이, "게이트웨이는…no-store…": `/icons/icon-512.png` Expected 200, Received 404 |
+| 게이트웨이 허용 목록에서 `/manifest.webmanifest` 삭제                   | 1    | gateway.spec.ts "게이트웨이는…no-store…": `/manifest.webmanifest` Expected 200, Received 404                                          |
+| (검수) 받은 HTML의 manifest 링크를 주석으로 감쌈                        | 1    | webapp.spec.ts: `Expected one tag with rel="manifest".`                                                                               |
+| (검수) 받은 HTML의 manifest 링크 속성을 작은따옴표로                    | 0    | 브라우저와 같이 링크를 찾아 통과(기대대로)                                                                                            |
+| (검수) manifest의 maskable `src`를 `/icons/icon-512.png`로              | 1    | webapp.spec.ts: `maskable 512x512` Expected `.../icon-maskable-512.png`, Received `.../icon-512.png`                                  |
+| (검수) 192 아이콘의 선언 `type`을 `text/plain`으로                      | 1    | webapp.spec.ts: `any 192x192` Expected `image/png`, Received `text/plain`                                                             |
 
 이슈의 변형 5개는 `c208fb8`에서도 같은 결과(모두 exit 1, 되돌린 뒤 exit 0)였습니다. 검수 반영 전 검사는 정규식으로 HTML을 읽어 주석 처리된 링크를 통과시키고, 같은 크기의 다른 아이콘 파일과 다른 선언 type도 통과시켰습니다. 반영 뒤 검사는 받은 HTML을 Chromium의 `DOMParser`로 해석하고, 아이콘 용도·크기별 고정 URL과 선언 type, apple-touch-icon 고정 URL을 대조합니다.
 
@@ -307,17 +354,17 @@
 
 ### 문서 대조
 
-| 항목 | 위치 |
-| --- | --- |
-| 설치 방법: Android Chrome "앱 설치" | `README.md` 38행 |
-| 설치 방법: iPhone Safari 공유 → 홈 화면에 추가 | `README.md` 39행 |
-| 제약: 기기·OS 버전에 따라 다시 로그인해야 할 수 있음 | `README.md` 43행 |
-| 제약: 초대 링크는 브라우저로 열림 | `README.md` 44행 |
-| 제약: 오프라인 불가 | `README.md` 45행 |
-| 고친 `app-logo.png` 문장 | `README.md` 162행 |
-| "코드 위치"의 새 파일 | `README.md` 95–96행 |
-| 게이트웨이가 넘기는 새 다섯 경로 | `VERCEL.md` 44행 |
-| 원본 재배포 뒤에야 응답 | `VERCEL.md` 45행 |
+| 항목                                                 | 위치                |
+| ---------------------------------------------------- | ------------------- |
+| 설치 방법: Android Chrome "앱 설치"                  | `README.md` 38행    |
+| 설치 방법: iPhone Safari 공유 → 홈 화면에 추가       | `README.md` 39행    |
+| 제약: 기기·OS 버전에 따라 다시 로그인해야 할 수 있음 | `README.md` 43행    |
+| 제약: 초대 링크는 브라우저로 열림                    | `README.md` 44행    |
+| 제약: 오프라인 불가                                  | `README.md` 45행    |
+| 고친 `app-logo.png` 문장                             | `README.md` 162행   |
+| "코드 위치"의 새 파일                                | `README.md` 95–96행 |
+| 게이트웨이가 넘기는 새 다섯 경로                     | `VERCEL.md` 44행    |
+| 원본 재배포 뒤에야 응답                              | `VERCEL.md` 45행    |
 
 ## 2026-11-20 에이전트 지침 AGENTS.md와 이슈 문서 추가
 
@@ -327,15 +374,15 @@
 
 이슈의 완료 조건 1–7을 리뷰 반영 커밋 `537892b`에서 다시 실행했고 모두 통과했습니다.
 
-| 조건 | 결과 |
-| --- | --- |
-| 1. `AGENTS.md` 줄 수 60–80 | 77줄 |
-| 2. 명령·경로 대조 | `npm run` 이름 5개가 `package.json` `scripts`에 있음. 백틱 안 경로 19개와 명령 안 경로 2개가 모두 존재. 나머지 백틱 항목은 식별자로 분류했고 미분류 0개 |
-| 3. 초안 처리 표의 "남김" 항목 | 실행 도구·검증 명령·계약 세 절·UI 원칙·커밋·브랜치 규칙이 모두 있음 |
-| 4. Clipback 원본과 비교 | 원본에서 저장소 이름만 바꾼 사본과 `issue-tracker.md`가 같음(바뀐 줄은 3·5행), `triage-labels.md`는 원본과 같음 |
-| 5. 코드 블록 밖 `~` | 0건 |
-| 6. GitHub 렌더(`gh api /markdown`, gfm)의 `<del>` | 네 파일 모두 렌더 성공, `<del>` 0개 |
-| 7. 공백 검사 | `git diff --check d4d9ec5...HEAD`, `git diff --check`, `git diff --cached --check` 모두 통과 |
+| 조건                                              | 결과                                                                                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. `AGENTS.md` 줄 수 60–80                        | 77줄                                                                                                                                                    |
+| 2. 명령·경로 대조                                 | `npm run` 이름 5개가 `package.json` `scripts`에 있음. 백틱 안 경로 19개와 명령 안 경로 2개가 모두 존재. 나머지 백틱 항목은 식별자로 분류했고 미분류 0개 |
+| 3. 초안 처리 표의 "남김" 항목                     | 실행 도구·검증 명령·계약 세 절·UI 원칙·커밋·브랜치 규칙이 모두 있음                                                                                     |
+| 4. Clipback 원본과 비교                           | 원본에서 저장소 이름만 바꾼 사본과 `issue-tracker.md`가 같음(바뀐 줄은 3·5행), `triage-labels.md`는 원본과 같음                                         |
+| 5. 코드 블록 밖 `~`                               | 0건                                                                                                                                                     |
+| 6. GitHub 렌더(`gh api /markdown`, gfm)의 `<del>` | 네 파일 모두 렌더 성공, `<del>` 0개                                                                                                                     |
+| 7. 공백 검사                                      | `git diff --check d4d9ec5...HEAD`, `git diff --check`, `git diff --cached --check` 모두 통과                                                            |
 
 검사 2·4·6은 일부러 틀린 입력(없는 스크립트 이름과 파일, 저장소 이름을 바꾸지 않은 원본, 실패하는 GitHub 요청)을 넣으면 실패하는 것도 확인했습니다.
 
@@ -357,13 +404,13 @@
 
 `npm run typecheck`, `npm run lint`, `npm run lint:tests`, `npm run lint:all`, `npm run test:all`을 통과했습니다. 마지막 전체 검사는 검사 동안만 자동 절전을 일시 방지하도록 `caffeinate -di npm run test:all`로 실행했습니다. 제품 코드와 테스트 제한은 이 환경 조치 때문에 변경하지 않았습니다.
 
-| 검사 | 결과 |
-| --- | --- |
-| Node 단위 테스트 | 42/42 |
-| 실제 로컬 API·D1 | 21/21 |
-| 실제 화면·D1 | 34/34 |
-| 명시적 모의 응답 화면 | 76/76 |
-| 합계 | **173/173** |
+| 검사                  | 결과        |
+| --------------------- | ----------- |
+| Node 단위 테스트      | 42/42       |
+| 실제 로컬 API·D1      | 21/21       |
+| 실제 화면·D1          | 34/34       |
+| 명시적 모의 응답 화면 | 76/76       |
+| 합계                  | **173/173** |
 
 기존 145개에 실제 화면·D1 6개와 모의 응답 화면 22개를 추가했습니다. 기존 지연 POST 검사도 31초로 늘려 초기 조회의 시간 제한이 저장에 적용되지 않는지 확인했습니다. Playwright 131개는 빌드 포함 약 137.3초에 완료됐고 최종 실행의 실패·건너뜀·자동 재시도는 0입니다. 앱 빌드는 해당 전체 실행에서 한 번 수행했습니다. 실행기가 만든 임시 D1 삭제와 전용 서버 종료를 확인했습니다. `git diff --check` 및 신규 소스·테스트의 공백 검사도 통과했습니다.
 
@@ -393,13 +440,13 @@ PR #5가 병합된 최신 `origin/main`의 `e054cfd`에서 `chore/unused-ui-lint
 
 `npm ci --no-audit --no-fund`는 잠금 파일로 351개 패키지를 설치하고 종료 코드 0으로 완료했습니다. `npm run typecheck`, `npm run lint`, `npm run lint:tests`, `npm run lint:all`, `npm run test:all`도 모두 통과했습니다. 타입 계약 검사와 기존 런타임 **140개를 그대로 유지**했으며 건너뜀·실패·자동 재시도는 없습니다.
 
-| 검사 | 결과 |
-| --- | --- |
-| Node 단위 테스트 | 41/41 |
-| 실제 API·D1 | 19/19 |
-| 실제 화면·D1 | 28/28 |
-| 명시적 모의 응답 화면 | 52/52 |
-| 합계 | **140/140** |
+| 검사                  | 결과        |
+| --------------------- | ----------- |
+| Node 단위 테스트      | 41/41       |
+| 실제 API·D1           | 19/19       |
+| 실제 화면·D1          | 28/28       |
+| 명시적 모의 응답 화면 | 52/52       |
+| 합계                  | **140/140** |
 
 Playwright 99개는 빌드를 포함해 약 128.2초였고 해당 실행에서 앱을 한 번 빌드했습니다. 자동 검사 서버의 4317 포트 해제와 생성한 임시 D1 삭제를 확인했습니다. 화면 비교용 변경 전 빌드는 이 자동 검사와 별도입니다.
 
@@ -426,13 +473,13 @@ Playwright 99개는 빌드를 포함해 약 128.2초였고 해당 실행에서 �
 
 `npm run typecheck`, `npm run lint`, `npm run lint:tests`와 최종 `npm run test:all`이 모두 종료 코드 0으로 통과했습니다. 타입 계약 검사도 유지했으며 아래 런타임 검사 수에는 포함하지 않습니다.
 
-| 검사 | 결과 | 검증 범위 |
-| --- | --- | --- |
-| Node 단위 테스트 | 41/41 | 기존 상태 전환·집계·화면 계산 |
-| API·D1 | 19/19 | 기존 인증·권한·요청 검증·동시 저장 |
-| 실제 화면·D1 | 28/28 | 기존 26개 + 생성 화면 왕복 후 작성값 유지·UI 생성·GET 재조회, 두 화면 크기 |
-| 모의 응답 화면 | 52/52 | 기존 42개 + 동기화 회귀 5개, 두 화면 크기 |
-| 합계 | **140/140** | 기존 128개 유지, 회귀 12개 추가 |
+| 검사             | 결과        | 검증 범위                                                                  |
+| ---------------- | ----------- | -------------------------------------------------------------------------- |
+| Node 단위 테스트 | 41/41       | 기존 상태 전환·집계·화면 계산                                              |
+| API·D1           | 19/19       | 기존 인증·권한·요청 검증·동시 저장                                         |
+| 실제 화면·D1     | 28/28       | 기존 26개 + 생성 화면 왕복 후 작성값 유지·UI 생성·GET 재조회, 두 화면 크기 |
+| 모의 응답 화면   | 52/52       | 기존 42개 + 동기화 회귀 5개, 두 화면 크기                                  |
+| 합계             | **140/140** | 기존 128개 유지, 회귀 12개 추가                                            |
 
 새 동기화 검사는 페이지 로딩 전에 고정한 시계와 명시적인 API 스냅샷으로 다음을 확인했습니다. 모의 서버는 제품 상태 전환 함수를 사용하지 않으며 D1 저장 검증과 구분합니다.
 
@@ -461,12 +508,12 @@ macOS, Node 24.3.0, npm 11.4.2, Playwright 1.63.0 및 Chromium 360px·430px에�
 
 최종 `npm run test:all`은 종료 코드 0, 자동 재시도·건너뛴 검사 없이 **128/128 통과**했습니다.
 
-| 검사 | 결과 | 검증 범위 |
-| --- | --- | --- |
-| Node 단위 테스트 | 41/41 | 기존 상태 전환·집계·화면 계산 유지 |
-| API·D1 | 19/19 | 기존 16개 + 잘못된 입력·revision 생략/null 호환성 3개 |
-| 실제 화면·D1 | 26/26 | 기존 흐름 보강 + 서버 추첨·강퇴 각각 두 화면 크기 |
-| 모의 응답 화면 | 42/42 | 기존 36개 + 날짜 저장·링크 추가·삭제 실패 각각 두 화면 크기 |
+| 검사             | 결과  | 검증 범위                                                   |
+| ---------------- | ----- | ----------------------------------------------------------- |
+| Node 단위 테스트 | 41/41 | 기존 상태 전환·집계·화면 계산 유지                          |
+| API·D1           | 19/19 | 기존 16개 + 잘못된 입력·revision 생략/null 호환성 3개       |
+| 실제 화면·D1     | 26/26 | 기존 흐름 보강 + 서버 추첨·강퇴 각각 두 화면 크기           |
+| 모의 응답 화면   | 42/42 | 기존 36개 + 날짜 저장·링크 추가·삭제 실패 각각 두 화면 크기 |
 
 Playwright 87개는 빌드를 포함해 약 114.2초였습니다. 앱 빌드 1회, 전용 포트 4317 해제, 생성한 임시 D1 디렉터리 삭제를 확인했습니다. 기존 개발 서버를 종료하거나 개발 `.wrangler`를 초기화하지 않았습니다.
 
@@ -498,12 +545,12 @@ macOS, Node 24.3.0, npm 11.4.2, Playwright 1.63.0 및 Chromium 360px·430px에�
 
 전체 `npm run test:all`도 종료 코드 0으로 완료했습니다. 재시도·건너뛴 검사 없이 **115/115 통과**했습니다.
 
-| 검사 | 결과 | 검증 범위 |
-| --- | --- | --- |
-| Node 단위 테스트 | 41/41 | 기존 상태 전환·집계·화면 상태 계산 |
-| API·D1 | 16/16 | 실제 로컬 HTTP·Workers/D1 |
-| 실제 화면·D1 | 22/22 | 기존 흐름 5개 + 포커스 흐름 6개 × 두 화면 크기 |
-| 모의 응답 화면 | 36/36 | 기존 시계/응답 순서 6개 + 포커스 12개 × 두 화면 크기 |
+| 검사             | 결과  | 검증 범위                                            |
+| ---------------- | ----- | ---------------------------------------------------- |
+| Node 단위 테스트 | 41/41 | 기존 상태 전환·집계·화면 상태 계산                   |
+| API·D1           | 16/16 | 실제 로컬 HTTP·Workers/D1                            |
+| 실제 화면·D1     | 22/22 | 기존 흐름 5개 + 포커스 흐름 6개 × 두 화면 크기       |
+| 모의 응답 화면   | 36/36 | 기존 시계/응답 순서 6개 + 포커스 12개 × 두 화면 크기 |
 
 Playwright 74개는 약 104.6초가 걸렸습니다. 실행별 앱 빌드 1회, 테스트 종료 후 전용 포트 4317 해제와 임시 D1 디렉터리 삭제를 확인했습니다. 전체 실행 로그는 `outputs/verification/bottom-sheet-focus-test-all.log`, JSON·서버 로그는 `test-artifacts/`에 있으며 Git에서 제외됩니다.
 
@@ -529,13 +576,13 @@ Tab 경계 검사는 최소 네이티브 dialog HTML과 비교했습니다. Chro
 
 `npm run test:all`을 연속 두 번 실행했습니다. 각 실행의 종료 코드는 0이며 자동 재시도·건너뛴 테스트는 없습니다.
 
-| 검사 | 1회차 | 2회차 | 검증 범위 |
-| --- | --- | --- | --- |
-| Node 단위 테스트 | 41/41 통과 | 41/41 통과 | 순수 상태 전환·집계·화면 상태 계산 |
-| API·D1 | 16/16 통과 | 16/16 통과 | 실제 로컬 HTTP와 Workers/D1 |
-| 실제 화면·D1 | 10/10 통과 | 10/10 통과 | 사용자 흐름 5개 × Chromium 360px·430px |
-| 시계·응답 순서 | 12/12 통과 | 12/12 통과 | 명시적 API 모의 응답 6개 × 두 화면 크기 |
-| 합계 | **79/79 통과** | **79/79 통과** | 실제 저장 검사와 UI 모의 검사를 구분 |
+| 검사             | 1회차          | 2회차          | 검증 범위                               |
+| ---------------- | -------------- | -------------- | --------------------------------------- |
+| Node 단위 테스트 | 41/41 통과     | 41/41 통과     | 순수 상태 전환·집계·화면 상태 계산      |
+| API·D1           | 16/16 통과     | 16/16 통과     | 실제 로컬 HTTP와 Workers/D1             |
+| 실제 화면·D1     | 10/10 통과     | 10/10 통과     | 사용자 흐름 5개 × Chromium 360px·430px  |
+| 시계·응답 순서   | 12/12 통과     | 12/12 통과     | 명시적 API 모의 응답 6개 × 두 화면 크기 |
+| 합계             | **79/79 통과** | **79/79 통과** | 실제 저장 검사와 UI 모의 검사를 구분    |
 
 Playwright 구간은 각각 약 78.5초, 75.0초였습니다. 서버 로그에서 실행별 `vinext build`가 정확히 한 번 수행됐음을 확인했습니다. 두 실행은 다른 임시 D1 디렉터리를 사용했고 재실행 시 로그인 제한·데이터 누적·잔여 서버로 인한 실패가 없었습니다.
 

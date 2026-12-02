@@ -6,8 +6,8 @@
 
 - Node.js 22.13 이상(`package.json` `engines`)과 npm을 쓰고 `package-lock.json`을 유지한다. 모든 명령은 저장소 루트에서 실행한다.
 - 실제 실행 도구는 Vinext + Vite + Cloudflare Workers + D1이다. `app/` 구조와 `next.config.ts`가 있어도 `next dev`·`next build`로 바꾸지 않는다.
-- D1 바인딩 이름은 `DB`다. `.openai/hosting.json`, `vite.config.ts`, `app/api/meeting/route.ts`에서 같은 이름을 쓴다.
-- `npm run build` 뒤 `npm run start`는 로컬 Wrangler 실행이지 배포가 아니다. 저장소에 `deploy` 스크립트는 없고, 원본 Sites 앱을 지우지 않는다.
+- D1 바인딩 이름은 `DB`다. `vite.config.ts`(빌드 설정), `app/api/meeting/route.ts`, `scripts/migration-status.mjs`·`scripts/release.mjs`(Wrangler 명령)에서 같은 이름을 쓴다.
+- `npm run build` 뒤 `npm run start`는 로컬 Wrangler 실행이지 배포가 아니다. 배포는 `main` push의 `Tests` 성공 뒤 `Deploy` workflow만, 마이그레이션 적용은 사람이 실행하는 `Migrate` workflow만 한다(`README.md` "배포와 마이그레이션"). 저장소에 `deploy` npm 스크립트는 없고, 운영 Worker·D1·R2 버킷을 지우지 않는다.
 - Vercel은 `api/gateway.js`를 실행하는 게이트웨이일 뿐이다. 역할과 설정은 `VERCEL.md`를 본다.
 
 ## 검증
@@ -54,7 +54,7 @@ npm run test:all
 - 권한은 세션의 사용자와 서버의 멤버·방장 검사로 정한다. UI 버튼을 숨기는 것으로 대신하지 않는다.
 - PIN의 솔트·PBKDF2 해시, 로그인 시도 제한, 해시로 저장하는 세션 토큰, HttpOnly 쿠키를 유지한다. PIN·쿠키·토큰을 로그나 분석에 남기지 않는다.
 - API와 게이트웨이의 동일 출처 POST 검사, 요청 크기 제한(20000자), `no-store` 응답을 유지한다. 게이트웨이는 고정 원본의 허용 경로에만 요청을 전달하고 `wwm_session` 쿠키만 넘긴다.
-- GA4 이벤트를 바꾸면 `VERCEL.md` "GA4"를 함께 고친다. 초대 코드·닉네임·PIN·방 이름은 분석에 보내지 않는다.
+- GA4 이벤트를 바꾸면 `README.md` "GA4"를 함께 고친다. 초대 코드·닉네임·PIN·방 이름은 분석에 보내지 않는다.
 
 ## UI 원칙
 

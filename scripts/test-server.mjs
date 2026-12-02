@@ -171,6 +171,10 @@ async function execute() {
     '--config',
     'dist/server/wrangler.json',
     '--local',
+    // The custom-domain route would make local Wrangler rewrite Host and the
+    // request URL to whenmeet.net, which the GA4 tag treats as production.
+    '--local-upstream',
+    `${host}:${port}`,
     '--ip',
     host,
     '--port',
