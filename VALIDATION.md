@@ -2,7 +2,7 @@
 
 ## 2026-12-02 Cloudflare 직접 배포(PR 1): Workers 설정·마이그레이션 판정·배포 workflow·GA4·문서
 
-이슈 #22(상위 이슈 #20, 티켓 T1–T5, PR 하나). 시작 커밋 `d920eb6`에서 만든 `chore/cloudflare-deploy` 브랜치의 마지막 코드 커밋 `3c12d49`(최종 리뷰 반영)을 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다(아래 표 11). T5는 문서(`README.md`·`AGENTS.md`·`VERCEL.md`·`docs/runbook/server-migration.md`·이 절)만 바꿨고, 그 시점 검증은 코드가 같은 `e1f49a3`의 결과입니다. 티켓별 기록과 로그는 `.utmp/ticket-22-T1-summary.md`–`.utmp/ticket-22-T5-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과이며 원격 CI·운영 Cloudflare(D1·R2·Worker)·커스텀 도메인·GA4 수신·실제 배포 검증이 아닙니다. 운영 Cloudflare 계정·원격 D1·R2에 닿는 명령은 실행하지 않았습니다.
+이슈 #22(상위 이슈 #20, 티켓 T1–T5, PR 하나). 시작 커밋 `d920eb6`에서 만든 `chore/cloudflare-deploy` 브랜치의 마지막 코드 커밋 `3c12d49`(최종 리뷰 반영)을 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다(아래 표 11). T5는 문서(`README.md`·`AGENTS.md`·`VERCEL.md`·`docs/runbook/server-migration.md`·이 절)만 바꿨고, 그 시점 검증은 코드가 같은 `e1f49a3`의 결과입니다. 티켓별 기록과 로그는 `.utmp/ticket-22-T1-summary.md`–`.utmp/ticket-22-T5-summary.md`에 있습니다(커밋하지 않음). 표 12를 뺀 나머지는 로컬 결과이며 운영 Cloudflare(D1·R2·Worker)·커스텀 도메인·GA4 수신·실제 배포 검증이 아닙니다. 운영 Cloudflare 계정·원격 D1·R2에 닿는 명령은 실행하지 않았습니다.
 
 ### 실행한 검사
 
@@ -19,6 +19,7 @@
 | 9. 공백                                 | `git diff --check`, 새 파일은 stage 뒤 `git diff --cached --check`                                                                                                                                                                    | 모두 통과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 10. 검수 반영(T5)                       | `python3 .utmp/ticket-22-T5/check_docs.py --added-from e1f49a3 README.md AGENTS.md VERCEL.md docs/runbook/server-migration.md`, 변형 다시 실행                                                                                        | 검수 지적 6건(계정 표기, runbook 사전 요청·SHA checkout·1102·주소 이동 흐름 b·c·복구 시험 기준, R2 키 표기, 실행 계약 범위·접두어, `python3`) 반영 뒤 187개 항목 0건. 틀린 경로 exit 1, 다른 변형 5개 모두 exit 1, 접두어 줄의 설정 경로를 바꾼 변형 exit 1. 코드는 `e1f49a3`과 같아 전체 검증은 다시 돌리지 않음                                                                                                                                                                                                                                                                                                    |
 | 11. 최종 리뷰 반영                      | `npm run typecheck` → `npm run lint:all` → `npm run test:all` (`3c12d49`, `verify.py`), `actionlint` 세 workflow, `tests/api/release.spec.ts`·`tests/api/migration-status.spec.ts`·`tests/api/analytics.spec.ts`, 문서 대조 다시 실행 | `VERIFY result=PASS scope=all checks=3 failed=0`: 단위 152개·Playwright 277개 통과(7.4분), 실패·건너뜀 0. 반영: `Migrate`의 `target` job을 `ref: main`으로 checkout(실행 때 고른 브랜치의 코드가 대상 SHA를 고르지 못하게), `release.mjs`·`migration-status.mjs`와 같은 패턴의 테스트에서 Wrangler 로그 파일 끄기(`WRANGLER_WRITE_LOGS=false`), GA4 운영 흉내 서버 정리(ESRCH·SIGKILL·임시 폴더, `CLOUDFLARE_*` 제거), `release.mjs` 머리 주석, 이 표 번호. `actionlint` exit 0, 세 spec 22개 통과, 문서 대조 188개 항목 0건. 판정 진입점을 임시 로컬 D1로 돌려 로그 폴더의 파일 수 0(로그 끄기를 뺀 변형 1, exit 1) |
+| 12. PR CI                               | `Tests` workflow (PR #24, head `b3b16b1`)                                                                                                                                                                                             | 성공. run [46793615251](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46793615251): 단위 152개·Playwright 277개 통과, 실패·건너뜀 0 (2026-12-02T02:15:17Z에서 02:23:54Z). 이 줄을 더한 문서 커밋의 CI는 PR에서 다시 확인                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ### 일회 실측
 
@@ -34,7 +35,6 @@
 
 ### 미검증
 
-- 원격 CI(PR `Tests`)는 이 절을 쓸 때 돌리지 않았습니다.
 - 운영 배포: 첫 자동 배포의 예상된 멈춤, Migrate 실행(원격 `d1 export`·R2 업로드·다시 받기 확인·원격 적용·`--remote` 판정), 커스텀 도메인 연결과 `*.workers.dev` 꺼짐.
 - `workflow_run` 실물: 병합 직후 첫 자동 배포가 성공한 `Tests` 실행의 SHA로 checkout하는지. `gh api` 응답 실물(branches·runs).
 - `concurrency` 실물: 두 workflow의 줄 서기·대기 실행 대체, `workflow_dispatch` 협업자 실행.
