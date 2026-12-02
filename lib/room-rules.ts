@@ -97,15 +97,16 @@ export function linkUrlError(
   url: string,
   category: Room['links'][number]['category'],
 ) {
-  let parsed: URL;
+  let parsed: URL | undefined;
   try {
     parsed = new URL(url);
   } catch {
-    return '올바른 http 또는 https 링크를 입력해 주세요.';
+    parsed = undefined;
   }
-  if (!['http:', 'https:'].includes(parsed.protocol))
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol))
     return '올바른 http 또는 https 링크를 입력해 주세요.';
-  if (room.links.some((l) => l.url === parsed.href && l.category === category))
+  const { href } = parsed;
+  if (room.links.some((l) => l.url === href && l.category === category))
     return '이미 추가한 링크예요.';
 }
 

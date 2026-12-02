@@ -268,7 +268,7 @@ const regionCases: [string, Room, unknown, string | undefined][] = [
   ['A23 공백 26자', room(), ' '.repeat(26), emptyRegion],
   ['26자', room(), '가'.repeat(26), fallback],
   ['trim 전 26자', room(), ` ${'가'.repeat(25)}`, fallback],
-  ['A24 중복 + 공백 24개(26자)', room(), 'A' + ' '.repeat(25), fallback],
+  ['A24 중복 + 공백 25개(26자)', room(), 'A' + ' '.repeat(25), fallback],
   ['중복', room(), 'A', duplicateRegion],
   ['trim하면 중복', room(), ' A ', duplicateRegion],
 ];
@@ -330,6 +330,7 @@ const linkCases: [string, Room, Record<string, unknown>, string | undefined][] =
     ['단계가 region', room(), {}, fallback],
     ['단계가 tie', { ...final(), stage: 'tie' }, {}, fallback],
     ['주소 숫자', final(), { url: 1 }, fallback],
+    ['주소 배열', final(), { url: ['https://example.com/new'] }, fallback],
     ['주소 null', final(), { url: null }, fallback],
     ['주소 누락', final(), { url: undefined }, fallback],
     [
@@ -339,11 +340,15 @@ const linkCases: [string, Room, Record<string, unknown>, string | undefined][] =
       fallback,
     ],
     ['이름 숫자', final(), { name: 1 }, fallback],
+    ['이름 null', final(), { name: null }, fallback],
+    ['이름 배열', final(), { name: ['새 곳'] }, fallback],
     ['이름 누락', final(), { name: undefined }, fallback],
     ['이름 121자', final(), { name: '가'.repeat(121) }, fallback],
     ['분류 bar', final(), { category: 'bar' }, fallback],
     ['분류 누락', final(), { category: undefined }, fallback],
     ['분류 배열', final(), { category: ['food'] }, fallback],
+    ['분류 null', final(), { category: null }, fallback],
+    ['분류 숫자', final(), { category: 1 }, fallback],
     [
       'A25 분류 틀림 + 주소 틀림',
       final(),

@@ -493,19 +493,26 @@ test('두 구성원이 같은 후보를 차례로 넣으면 두 번째 사람은
 }) => {
   const [host, friend] = accounts;
   const seen = await enterRegion([host, friend]);
-  const name = '두 계정 후보';
-  const added = await action(host, { type: 'region', roomId: seen.id, name });
-  expect(added.regions).toContain(name);
-  // 친구는 방장이 같은 후보를 넣기 전에 받은 모임으로 보낸다(4초 폴링 사이 경쟁).
-  expect(seen.regions).not.toContain(name);
-  await expectError(
-    await postAction(friend, { type: 'region', roomId: seen.id, name }),
-    400,
-    /^이미 있는 지역이에요\.$/,
-  );
-  const room = await getRoom(friend, seen.id);
-  expect(room.regions.filter((region) => region === name)).toEqual([name]);
-  await action(host, { type: 'close', roomId: room.id });
+  try {
+    const name = '두 계정 후보';
+    const added = await action(host, {
+      type: 'region',
+      roomId: seen.id,
+      name,
+    });
+    expect(added.regions).toContain(name);
+    // 친구는 방장이 같은 후보를 넣기 전에 받은 모임으로 보낸다(4초 폴링 사이 경쟁).
+    expect(seen.regions).not.toContain(name);
+    await expectError(
+      await postAction(friend, { type: 'region', roomId: seen.id, name }),
+      400,
+      /^이미 있는 지역이에요\.$/,
+    );
+    const room = await getRoom(friend, seen.id);
+    expect(room.regions.filter((region) => region === name)).toEqual([name]);
+  } finally {
+    await action(host, { type: 'close', roomId: seen.id });
+  }
 });
 
 test('최종 링크는 함께 조회하며 작성자와 방장만 삭제한다', async ({
