@@ -64,6 +64,14 @@ void test('수동 날짜와 기존에 선택한 슬롯에도 오늘 이후의 �
   assert.equal(isSelectableDate(current, '2026-10-13', '2026-10-02'), false);
 });
 
+void test('오늘이 기간 시작보다 이르면 기간 시작부터 끝까지 고를 수 있다', () => {
+  const current = room();
+  assert.equal(isSelectableDate(current, '2026-09-21', '2026-09-20'), false);
+  assert.equal(isSelectableDate(current, '2026-09-22', '2026-09-20'), true);
+  assert.equal(isSelectableDate(current, '2026-10-12', '2026-09-20'), true);
+  assert.equal(isSelectableDate(current, '2026-10-13', '2026-09-20'), false);
+});
+
 void test('한국 자정과 연도 경계에서 날짜와 다음 갱신 시각을 계산한다', () => {
   const before = new Date('2026-12-31T14:59:59.000Z');
   const midnight = new Date('2026-12-31T15:00:00.000Z');
@@ -120,6 +128,29 @@ void test('빈 결선 후보와 중복 선택은 제출할 수 없다', () => {
 const voteErrors: [string, Room, string, unknown, string | undefined][] = [
   ['1차 2개', room(), '친구', ['A', 'C'], undefined],
   ['1차 3개', room(), '친구', ['A', 'B', 'C'], fallback],
+  ['1차 0개', room(), '친구', [], fallback],
+  ['1차 중복', room(), '친구', ['A', 'A'], fallback],
+  [
+    '재투표 1개',
+    { ...room(), round: 2, tied: ['A', 'B'] },
+    '친구',
+    ['B'],
+    undefined,
+  ],
+  [
+    '재투표 2개',
+    { ...room(), round: 2, tied: ['A', 'B'] },
+    '친구',
+    ['A', 'B'],
+    fallback,
+  ],
+  [
+    '재투표 동률 밖',
+    { ...room(), round: 2, tied: ['A', 'B'] },
+    '친구',
+    ['C'],
+    fallback,
+  ],
   ['후보 밖', room(), '친구', ['D'], fallback],
   ['재투표인데 tied 없음', { ...room(), round: 2 }, '친구', ['A'], fallback],
   [
@@ -190,6 +221,10 @@ const createCases: [string, Record<string, unknown>, string | undefined][] = [
   ['mode 틀림', { mode: 'some' }, badSettings],
   ['mode 배열', { mode: ['all'] }, badSettings],
   ['시작 형식 틀림', { start: '2099/03/10' }, badSettings],
+  ['시작 null', { start: null }, badSettings],
+  ['시작 누락', { start: undefined }, badSettings],
+  ['시작 숫자', { start: 20990310 }, badSettings],
+  ['끝 null', { end: null }, badSettings],
   ['끝 형식 틀림', { end: '2099-3-16' }, badSettings],
   ['끝 숫자', { end: 20990316 }, badSettings],
   ['필드도 기간도 틀림', { size: 11, end: addDays(today, 40) }, badSettings],
