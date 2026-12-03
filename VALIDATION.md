@@ -2,7 +2,7 @@
 
 ## 2026-12-03 모임 규칙을 한 곳으로(lib/room-rules.ts): 화면·서버 판정과 실패 문구 맞추기
 
-이슈 #25(용어집 → 티켓 ①–③, PR 하나). 브랜치 `refactor/room-rules`의 마지막 코드 커밋 `af607b2`(티켓 ③ 검수 반영)를 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨고, 아래 전체 검증은 코드가 같은 `af607b2`의 결과입니다. 동작 비교의 기준 커밋은 main `0a53e39`입니다. 티켓별 기록과 로그는 `.utmp/ticket-25-1-summary.md`–`.utmp/ticket-25-3-summary.md`에 있습니다(커밋하지 않음). 모든 결과는 로컬 테스트 서버(`127.0.0.1:4317`)와 실행별 임시 D1의 결과이며 원격 CI·운영 D1·실제 배포 검증이 아닙니다.
+이슈 #25(용어집 → 티켓 ①–③, PR 하나). 브랜치 `refactor/room-rules`의 마지막 코드 커밋 `af607b2`(티켓 ③ 검수 반영)를 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨고, 아래 전체 검증은 코드가 같은 `af607b2`의 결과입니다. 동작 비교의 기준 커밋은 main `0a53e39`입니다. 티켓별 기록과 로그는 `.utmp/ticket-25-1-summary.md`–`.utmp/ticket-25-3-summary.md`에 있습니다(커밋하지 않음). 아래 표는 로컬 테스트 서버(`127.0.0.1:4317`)와 실행별 임시 D1에서 확인한 결과입니다.
 
 ### 실행한 검사
 
@@ -19,6 +19,8 @@
 | 9. 정의 한 곳                       | 제품 코드(`app components hooks lib`) grep                                                                                                                                                               | `koreanToday`·만료일 계산·`round > 1 ? 1 : 2`·정원/기간 숫자 정의가 `lib/room-rules.ts`에만 있음. 같은 검사가 `0a53e39`에서는 다섯 항목 모두 잡음                                                       |
 | 10. 공백                            | `git diff --check`                                                                                                                                                                                       | 통과                                                                                                                                                                                                    |
 
+PR #26의 원격 `Tests`도 HEAD `5d376a9`에서 통과했습니다. Node 단위 테스트 326개와 Playwright 285개가 통과했습니다. [GitHub Actions 실행 기록](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/47032399681)
+
 ### 사용자 결정으로 받아들인 점
 
 - 서버 문구 변화(경쟁 상황·직접 API 호출에서만 보임): A7 후보 추가 단계 문구, A9 빈 이름, A11 중복 후보, A15 잘못된 링크 주소(`Invalid URL string.` 대신), A16 http(s)가 아닌 주소, A23 공백 26자(D11 순서).
@@ -31,7 +33,7 @@
 
 - 화면 촬영과 실제 화면 확인은 하지 않았습니다(회의 Q10). chromium-360·430 e2e 통과로 갈음했습니다.
 - 자동 검증 공백: `app/page.tsx`의 `addRegion`·`addLink`가 module 문구를 바텀시트 오류 줄에 보이는 연결(S1–S7, 특히 변화 S4·S5)과 `expired`·`final-view.tsx`의 만료일 연결은 이 문구를 직접 단언하는 e2e가 없습니다. module 판정은 `tests/room-rules.test.ts`가 덮고, 화면 연결은 코드 diff로만 확인했습니다.
-- PR CI(`Tests`)는 push 전이라 실행하지 않았습니다. 운영 D1·Cloudflare·배포는 실행하지 않았습니다.
+- 운영 D1·Cloudflare·배포는 실행하지 않았습니다.
 
 ## 2026-12-02 Cloudflare 직접 배포(PR 1): Workers 설정·마이그레이션 판정·배포 workflow·GA4·문서
 
