@@ -1,4 +1,5 @@
 import type { Room } from '../../lib/meeting';
+import { PERIOD_DAYS, ROOM_SIZE } from '../../lib/room-rules';
 import { CTA, Heading } from './ui';
 
 type CreateViewProps = {
@@ -54,7 +55,7 @@ export function CreateView({
             <span>나를 포함해서</span>
             <button
               aria-label="인원 줄이기"
-              disabled={size === 2}
+              disabled={size === ROOM_SIZE.min}
               onClick={() => onSizeChange(size - 1)}
             >
               −
@@ -62,7 +63,7 @@ export function CreateView({
             <strong>{size}명</strong>
             <button
               aria-label="인원 늘리기"
-              disabled={size === 10}
+              disabled={size === ROOM_SIZE.max}
               onClick={() => onSizeChange(size + 1)}
             >
               +
@@ -89,7 +90,7 @@ export function CreateView({
               onChange={(e) => onEndChange(e.target.value)}
             />
           </div>
-          <small>시작일과 마지막 날을 포함해 7~31일</small>
+          <small>{`시작일과 마지막 날을 포함해 ${PERIOD_DAYS.min}~${PERIOD_DAYS.max}일`}</small>
         </div>
         <div className="field">
           날짜를 정하는 기준

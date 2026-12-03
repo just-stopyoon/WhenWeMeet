@@ -7,7 +7,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { iso, labelDate, memberLabel, type Room } from '../../lib/meeting';
-import { isSelectableDate } from '../../lib/meeting-view';
+import { isSelectableDate } from '../../lib/room-rules';
 import type { OpenSheet } from './types';
 import { AvatarStack, CTA, Heading } from './ui';
 

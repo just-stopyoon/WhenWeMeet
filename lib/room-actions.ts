@@ -1,4 +1,12 @@
-import { addDays, daysBetween, tallyRegion, type Room } from './meeting';
+import { daysBetween, tallyRegion, type Room } from './meeting';
+import {
+  addLinkError,
+  addRegionError,
+  isEnded,
+  isSelectableDate,
+  koreanToday,
+  regionVoteError,
+} from './room-rules';
 
 // Incoming fields are deliberately unknown until the checks below validate them.
 // Keep this boundary separate from the strict outgoing MeetingRequest contract.
@@ -12,15 +20,6 @@ const requireThat = (
 ) => {
   if (!condition) fail(message);
 };
-export const koreanToday = () =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-export const expiresOn = (r: Room) =>
-  r.date ? addDays(r.date.split('|')[0], 2) : addDays(r.end, 1);
 function updateConfirmationStage(r: Room) {
   const confirmations = r.confirmations ?? {};
   r.attendees = r.members.filter((m) => confirmations[m] === true);
@@ -36,10 +35,8 @@ export function applyAction(
   a: UnvalidatedAction,
 ): Room {
   const r: Room = structuredClone(source);
-  requireThat(
-    r.stage !== 'closed' && koreanToday() < expiresOn(r),
-    '종료된 모임이에요.',
-  );
+  const today = koreanToday();
+  requireThat(!isEnded(r, today), '종료된 모임이에요.');
   if (a.type === 'join') {
     if (r.members.includes(user)) return r;
     requireThat(
@@ -80,7 +77,7 @@ export function applyAction(
       );
       const slot = a.slot as string,
         date = slot.split('|')[0];
-      requireThat(date >= r.start && date <= r.end && date >= koreanToday());
+      requireThat(isSelectableDate(r, date, today));
       const attendees = r.members.filter((m) => r.responses[m]?.includes(slot));
       requireThat(a.manual === true || attendees.length >= 2);
       r.date = slot;
@@ -101,21 +98,14 @@ export function applyAction(
       updateConfirmationStage(r);
       break;
     case 'vote': {
+      // The request must target the current round and date; room-rules judges the rest.
       requireThat(
-        r.stage === 'region' &&
-          r.attendees.includes(user) &&
-          a.round === r.round &&
+        a.round === r.round &&
           (a.regionRevision ?? 0) === (r.regionRevision ?? 0),
         '마감되었거나 지난 회차의 투표예요. 새로 확인해 주세요.',
       );
-      const choices = r.round > 1 ? r.tied! : r.regions;
-      requireThat(
-        Array.isArray(a.choices) &&
-          a.choices.length >= 1 &&
-          a.choices.length <= (r.round > 1 ? 1 : 2) &&
-          new Set(a.choices).size === a.choices.length &&
-          a.choices.every((v) => choices.includes(v)),
-      );
+      const error = regionVoteError(r, user, a.choices);
+      if (error) fail(error);
       r.votes[user] = a.choices as string[];
       return tallyRegion(r);
     }
@@ -134,19 +124,12 @@ export function applyAction(
       r.round = 1;
       r.regionRevision = (r.regionRevision ?? 0) + 1;
       break;
-    case 'region':
-      requireThat(
-        r.stage === 'region' && r.round === 1,
-        '1차 지역 투표가 마감되기 전까지만 후보를 추가할 수 있어요.',
-      );
-      requireThat(
-        typeof a.name === 'string' &&
-          a.name.trim().length > 0 &&
-          a.name.length <= 25 &&
-          !r.regions.includes(a.name.trim()),
-      );
+    case 'region': {
+      const error = addRegionError(r, a.name);
+      if (error) fail(error);
       r.regions.push((a.name as string).trim());
       break;
+    }
     case 'runoff':
       host();
       requireThat(r.stage === 'tie');
@@ -194,24 +177,16 @@ export function applyAction(
       r.stage = 'closed';
       break;
     case 'addLink': {
-      requireThat(
-        r.stage === 'final' &&
-          typeof a.url === 'string' &&
-          a.url.length <= 4096 &&
-          typeof a.name === 'string' &&
-          a.name.length <= 120 &&
-          ['food', 'cafe'].includes(a.category as string),
-      );
-      const url = new URL(a.url as string);
-      requireThat(['https:', 'http:'].includes(url.protocol));
-      requireThat(
-        !r.links.some((l) => l.url === url.href && l.category === a.category),
-        '이미 추가한 링크예요.',
-      );
+      const error = addLinkError(r, {
+        url: a.url,
+        name: a.name,
+        category: a.category,
+      });
+      if (error) fail(error);
       r.links.push({
         id: crypto.randomUUID(),
         author: user,
-        url: url.href,
+        url: new URL(a.url as string).href,
         name: a.name as string,
         category: a.category as 'food' | 'cafe',
       });

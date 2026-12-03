@@ -1,6 +1,6 @@
 import { Check, MapPin, Plus } from 'lucide-react';
 import { labelDate, type Room } from '../../lib/meeting';
-import { regionVoteOptions } from '../../lib/meeting-view';
+import { regionVoteLimit, regionVoteOptions } from '../../lib/room-rules';
 import type { OpenSheet } from './types';
 import { CTA, Heading } from './ui';
 
@@ -46,7 +46,7 @@ export function RegionView({
           <span>선호 지역</span>
           <b className="blue-text">
             {room.attendees.includes(user)
-              ? `${regionVotes.length} / ${room.round > 1 ? 1 : 2}개`
+              ? `${regionVotes.length} / ${regionVoteLimit(room)}개`
               : '관전 중'}
           </b>
         </div>
@@ -67,7 +67,7 @@ export function RegionView({
                 onVotesChange(
                   regionVotes.includes(r)
                     ? regionVotes.filter((x) => x !== r)
-                    : regionVotes.length < (room.round > 1 ? 1 : 2)
+                    : regionVotes.length < regionVoteLimit(room)
                       ? [...regionVotes, r]
                       : regionVotes,
                 )

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   koreanToday,
   millisecondsUntilKoreanMidnight,
-} from '../lib/meeting-view';
+} from '../lib/room-rules';
 
 export function useKoreanToday() {
   const [today, setToday] = useState(() => koreanToday());
