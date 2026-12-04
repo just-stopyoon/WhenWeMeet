@@ -405,9 +405,16 @@ test('로그인 성공 뒤 /?room= 주소 정리가 실패해도 PIN을 비우�
   });
   await page.goto(`/?room=${keptRoom.id}`);
   await signIn(page);
-  await expect(
-    page.getByLabel('숫자 4자리 비밀번호', { exact: true }),
-  ).toHaveValue('');
+  // Booleans only: a failure must not print the PIN.
+  await expect
+    .poll(() =>
+      page
+        .getByLabel('숫자 4자리 비밀번호', { exact: true })
+        .evaluateAll((fields) =>
+          fields.map((field) => (field as HTMLInputElement).value === ''),
+        ),
+    )
+    .toEqual([true]);
   await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
     'entry-user',
   );
