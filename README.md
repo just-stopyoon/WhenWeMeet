@@ -118,7 +118,8 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 - `app/page.tsx`: 화면 조합·입력 초안·명시적 액션 호출·성공 후 이동·오류/토스트·시트 포커스
 - `components/meeting/`: 홈·로그인·생성·참가 화면, 모임 단계별 화면과 공통 표시 요소. `meeting-sheets.tsx`는 공통 dialog와 일곱 종류의 시트 내용(성공 직후 알림 바텀시트, "내 계정"의 "알림" 줄 포함)을 담당
 - `hooks/use-meeting-sync.ts`: 초기 조회·4초 폴링·서버의 사용자/모임 상태·알림 공개 키·저장 중 상태와 `pending`/`generation` 동시성 제어. 첫 URL의 `?join=`·`?room=` 진입 값을 한 번 읽어 보관
-- `hooks/use-push-notifications.ts`: 이 기기의 알림 상태 판정(확인 전·키 없음·미지원·거절·준비 중·켜짐·꺼짐), 켜기·끄기, 로그아웃 전 기기 구독 해지, 계정·세션이 바뀔 때마다 endpoint당 한 번의 다시 맞추기. 기기·서버 작업의 결과는 그 작업을 시작한 계정 세대가 지금도 현재일 때만 반영
+- `hooks/use-push-notifications.ts`: `lib/push-registration.ts`를 화면에 잇는 껍질. 계정·공개 키를 넘기고 상태를 render하며, 브라우저 기기 adapter(`browserPushDevice()`)와 조용한 다시 맞추기 요청(`meetingApi`)을 조립해 넣음
+- `lib/push-registration.ts`: 이 기기의 알림 등록 규칙. 상태 판정(확인 전·키 없음·미지원·거절·준비 중·켜짐·꺼짐), 켜기·끄기, 로그아웃(기기 구독 해지를 시작하고 기다리지 않고 logout 요청), 계정·세션이 바뀔 때마다 endpoint당 한 번의 다시 맞추기. 기기·서버 작업의 결과는 그 작업을 시작한 계정 세대가 지금도 현재일 때만 반영. 브라우저 API는 `browserPushDevice()` 안에서만 씀
 - `public/sw.js`: service worker. `push`(알림 표시)와 `notificationclick`(열린 창 이동 또는 새 창)만 처리
 - `components/meeting/connection-view.tsx`: 초기 연결 로딩·오류·수동 재시도 화면
 - `lib/meeting-api.ts`: 공통 계약을 사용하는 GET/POST·JSON 파싱·HTTP 오류 변환
@@ -179,7 +180,7 @@ npm run test:e2e
 | `npm run lint`       | `oxlint app api components hooks lib`: 앱·게이트웨이·화면·훅·공통 로직 |
 | `npm run lint:tests` | `oxlint tests`: 테스트 코드                                            |
 | `npm run lint:all`   | `oxlint .`: 위 범위와 스크립트·설정 파일을 포함한 저장소 전체          |
-| `npm test`           | Node 내장 러너의 단위 테스트 326개                                     |
+| `npm test`           | Node 내장 러너의 단위 테스트 354개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
 | `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
@@ -192,7 +193,7 @@ npm run test:e2e
 
 배포 관련 검사는 원격 Cloudflare에 닿지 않습니다. `build-config.spec.ts`는 빌드한 `dist/server/wrangler.json`의 D1·route·`workers_dev`를, `migration-status.spec.ts`는 판정 함수와 임시 로컬 D1에서의 진입점을, `release.spec.ts`는 가짜 명령 실행기로 배포·migrate 순서와 workflow 대상 판정을 검사합니다. GA4는 `tests/analytics.test.ts`(호스트 판정·이벤트 스크립트)와 `tests/api/analytics.spec.ts`(테스트 서버 HTML에 태그 0개, `--local-upstream whenmeet.net`으로 따로 띄운 로컬 Wrangler의 문서 머리에 1개)가 봅니다.
 
-알림 검사는 단위(`tests/web-push.test.ts`·`push-notices.test.ts`·`push-store.test.ts`·`push-dispatch.test.ts`), API(`tests/api/push.spec.ts`·`push-dispatch.spec.ts`·`service-worker.spec.ts`), 브라우저(`tests/e2e/push-ui.spec.ts`·`service-worker.spec.ts`·`room-entry.spec.ts`)에 있습니다. 테스트 서버는 발송 차단 설정(`WHENWEMEET_PUSH_SEND_BLOCKED`)으로 떠서 실제 푸시 서비스로 요청을 보내지 않고, 서명·암호화를 마친 시도마다 호스트 종류만 담은 `WEB_PUSH_BLOCKED_ATTEMPT` 한 줄을 `test-artifacts/server.log`에 남깁니다. 헤드리스 Chromium은 알림 권한이 늘 거절이고 실제 구독이 실패하므로, `push-ui.spec.ts`는 페이지 시작 전 스크립트로 `Notification.permission`·`PushManager`·service worker 등록을 모의로 바꾸고 서버는 실제 API/D1과 그 파일의 전용 계정을 씁니다. 공유 계정 3개에는 구독을 등록하지 않습니다.
+알림 검사는 단위(`tests/web-push.test.ts`·`push-notices.test.ts`·`push-store.test.ts`·`push-dispatch.test.ts`·`push-registration.test.ts`), API(`tests/api/push.spec.ts`·`push-dispatch.spec.ts`·`service-worker.spec.ts`), 브라우저(`tests/e2e/push-ui.spec.ts`·`service-worker.spec.ts`·`room-entry.spec.ts`)에 있습니다. 테스트 서버는 발송 차단 설정(`WHENWEMEET_PUSH_SEND_BLOCKED`)으로 떠서 실제 푸시 서비스로 요청을 보내지 않고, 서명·암호화를 마친 시도마다 호스트 종류만 담은 `WEB_PUSH_BLOCKED_ATTEMPT` 한 줄을 `test-artifacts/server.log`에 남깁니다. 헤드리스 Chromium은 알림 권한이 늘 거절이고 실제 구독이 실패하므로, `push-ui.spec.ts`는 페이지 시작 전 스크립트로 `Notification.permission`·`PushManager`·service worker 등록을 모의로 바꾸고 서버는 실제 API/D1과 그 파일의 전용 계정을 씁니다. 공유 계정 3개에는 구독을 등록하지 않습니다.
 
 API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mjs`를 실행합니다. 앱을 빌드한 뒤 **127.0.0.1:4317**에서 로컬 Wrangler를 `--local-upstream 127.0.0.1:4317`로 시작하고(Host가 운영 도메인으로 바뀌지 않게, 위 "실행"), 실행마다 만든 OS 임시 디렉터리에 D1을 저장합니다. 포트가 사용 중이면 실패하며 기존 서버를 재사용하거나 종료하지 않습니다. 실행기 자식의 준비 신호와 `/api/meeting` 응답을 확인한 후 테스트를 시작합니다. 정상 종료·테스트 실패·Ctrl+C에서는 해당 프로세스와 임시 D1을 정리합니다. 평소 쓰는 `.wrangler/`와 개발 서버는 유지합니다. macOS와 Ubuntu에서 사용하는 프로세스 종료 방식입니다.
 
