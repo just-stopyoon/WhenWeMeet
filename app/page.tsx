@@ -339,7 +339,7 @@ export default function Home() {
     if (!result) return;
     setPin('');
     // A kept 모임 링크 decides; without one the existing rule stands.
-    const { entry } = result;
+    const entry = result.takeEntry();
     if (!entry) setView(code ? 'join' : 'home');
     else if ('open' in entry) openRoomAt(entry.open, result.user, today);
     else {

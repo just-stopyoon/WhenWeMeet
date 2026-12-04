@@ -78,6 +78,9 @@ export function useMeetingSync({
   // Bumped on every sign-in and sign-out (push registrations belong to one).
   const [session, setSession] = useState(0);
   const loggingOut = useRef(false);
+  // The kept 모임 링크, refilled from the first URL on every initial response
+  // so a failed attempt keeps it for the retry; emptied once used.
+  const keptEntry = useRef<string | null>(null);
   // The initial load decides with the last commit's date.
   const latestToday = useRef(today);
   useEffect(() => {
@@ -111,10 +114,10 @@ export function useMeetingSync({
 
   // The kept 모임 링크 is used once: decided, dropped, and the URL cleaned.
   const takeEntry = useCallback((snapshot: MeetingSnapshot, day: string) => {
-    const lifecycle = initial.current;
-    if (lifecycle.room === null) return null;
-    const entry = decideEntry(snapshot, lifecycle.room, day);
-    lifecycle.room = null;
+    const roomId = keptEntry.current;
+    if (roomId === null) return null;
+    const entry = decideEntry(snapshot, roomId, day);
+    keptEntry.current = null;
     window.history.replaceState(null, '', '/');
     return entry;
   }, []);
@@ -171,6 +174,7 @@ export function useMeetingSync({
             throw new Error('Invalid initial snapshot');
           finish();
           replaceSession(snapshot);
+          keptEntry.current = lifecycle.room;
           const day = latestToday.current;
           const entry = snapshot.user ? takeEntry(snapshot, day) : null;
           onInitialLoad(snapshot, lifecycle.invite ?? null, entry, day);
@@ -261,8 +265,9 @@ export function useMeetingSync({
     return send(payload);
   }
 
-  // Login or signup. null: the request failed and nothing changed. entry:
-  // the kept 모임 링크 decided with this render's date (null when none).
+  // Login or signup. null: the request failed and nothing changed. On
+  // success the caller clears the PIN first, then calls takeEntry: the kept
+  // 모임 링크 decided with this render's date (null when none).
   async function signIn(request: SignInRequest) {
     const data = await send(request);
     if (!data) return null;
@@ -270,7 +275,7 @@ export function useMeetingSync({
     setSession((value) => value + 1);
     return {
       user: data.user,
-      entry: data.user ? takeEntry(data, today) : null,
+      takeEntry: () => (data.user ? takeEntry(data, today) : null),
     };
   }
 

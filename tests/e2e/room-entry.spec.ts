@@ -370,3 +370,73 @@ test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로�
   await expect(page).toHaveURL('/');
   expect(posts).toEqual(['login', 'logout', 'login']);
 });
+
+// The first replaceState(…, '/') throws once, as a browser may refuse it.
+// The URL cleanup then fails after the decision (issue #30, review of T2).
+async function failFirstUrlCleanup(page: Page) {
+  await page.addInitScript(() => {
+    const original = history.replaceState.bind(history);
+    let armed = true;
+    history.replaceState = (data, unused, url) => {
+      if (armed && url === '/') {
+        armed = false;
+        throw new Error('replaceState refused');
+      }
+      return original(data, unused, url);
+    };
+  });
+}
+
+const emptyList = { user: 'entry-user', nickname: '진입', rooms: [] };
+
+test('로그인 성공 뒤 /?room= 주소 정리가 실패해도 PIN을 비우고 아이디와 주소는 남긴다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await signIn(page);
+  await expect(
+    page.getByLabel('숫자 4자리 비밀번호', { exact: true }),
+  ).toHaveValue('');
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
+  );
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  expect(posts).toEqual(['login']);
+});
+
+test('첫 조회 뒤 /?room= 주소 정리가 실패해도 다시 연결하면 그 링크를 다시 판정해 홈과 기존 토스트를 보인다', async ({
+  page,
+}) => {
+  let gets = 0;
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    gets++;
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await expect(
+    page.getByRole('heading', { name: '서버에 연결하지 못했어요' }),
+  ).toBeVisible();
+  await page
+    .getByRole('button', { name: '다시 연결하기', exact: true })
+    .click();
+  await expect(page.locator('.toast')).toHaveText(goneToast);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    '우리 언제 만날까요?',
+  );
+  await expect(page).toHaveURL('/');
+  expect(gets).toBe(2);
+});
