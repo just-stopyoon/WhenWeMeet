@@ -30,11 +30,63 @@ const other = 'otherdeviceuser';
 type SaveRequest = Parameters<PushServer['save']>[0];
 type Body = Parameters<PushServer['register']>[0];
 
-// All microtasks and a few macrotask turns: every fake answers in microtasks
-// and the key check finishes within them.
-async function flush() {
-  for (let turn = 0; turn < 5; turn++)
-    await new Promise((resolve) => setTimeout(resolve, 1));
+// The module's key checks run on WebCrypto, which promises no completion
+// time. Every importKey call is counted, and the next one can be held, so
+// waits end on that event instead of after a number of ticks.
+const subtle = globalThis.crypto.subtle;
+const importKey = subtle.importKey.bind(subtle) as (
+  ...args: unknown[]
+) => Promise<CryptoKey>;
+const keyChecks = {
+  started: 0,
+  ended: 0,
+  holdNext: false,
+  held: [] as (() => void)[],
+  release() {
+    keyChecks.holdNext = false;
+    for (const resolve of keyChecks.held.splice(0)) resolve();
+  },
+};
+subtle.importKey = (async (...args: unknown[]) => {
+  keyChecks.started += 1;
+  try {
+    if (keyChecks.holdNext) {
+      keyChecks.holdNext = false;
+      await new Promise<void>((resolve) => keyChecks.held.push(resolve));
+    }
+    return await importKey(...args);
+  } finally {
+    keyChecks.ended += 1;
+  }
+}) as typeof subtle.importKey;
+
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+const timedOut = (what: string) =>
+  new assert.AssertionError({ message: `timed out waiting for ${what}` });
+
+// Until the module has nothing left to do: every fake answers in microtasks
+// (drained by a turn), and no key check is running except a held one.
+async function idle() {
+  const deadline = Date.now() + 2000;
+  let quiet = 0;
+  while (quiet < 2) {
+    const seen = keyChecks.started;
+    await turn();
+    const running = keyChecks.started - keyChecks.ended - keyChecks.held.length;
+    quiet = running === 0 && keyChecks.started === seen ? quiet + 1 : 0;
+    if (Date.now() > deadline) throw timedOut('the module to settle');
+    if (running > 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+
+// Until a state or call count is reached, within a deadline.
+async function until(reached: () => boolean, what: string) {
+  const deadline = Date.now() + 2000;
+  while (!reached()) {
+    if (Date.now() > deadline) throw timedOut(what);
+    await turn();
+    if (!reached()) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
 }
 
 // Logout must not wait for a held device call. A module that waits fails
@@ -83,8 +135,10 @@ function fakeDevice(options: DeviceOptions = {}) {
     supported: options.supported ?? true,
     permission: options.permission ?? ('default' as NotificationPermission),
     subscription: null as DeviceSubscription | null,
-    // getSubscription() calls answered so far (both paths).
+    // getSubscription() calls answered so far (both paths), and of those
+    // the ones through getRegistration() (logout).
     lookups: 0,
+    logoutLookups: 0,
     // The next n lookups through serviceWorker.ready wait for release.
     holdLookups: options.holdLookups ?? 0,
     // The next lookup through getRegistration() (logout) waits, once.
@@ -147,6 +201,7 @@ function fakeDevice(options: DeviceOptions = {}) {
           new Promise((resolve, reject) => {
             const settle = () => {
               control.lookups += 1;
+              if (path === 'logout') control.logoutLookups += 1;
               if (control.failLookups > 0) {
                 control.failLookups -= 1;
                 reject(new Error('lookup failed'));
@@ -208,7 +263,12 @@ function fakeDevice(options: DeviceOptions = {}) {
     for (const settle of list.splice(0)) settle();
   };
   const release = {
-    lookups: () => run(held.lookups),
+    // Also stops holding: a lookup that had not arrived yet passes.
+    lookups: () => {
+      control.holdLookups = 0;
+      control.holdLogoutLookup = false;
+      run(held.lookups);
+    },
     subscribe: () => {
       control.holdSubscribe = false;
       run(held.subscribe);
@@ -228,6 +288,10 @@ function fakeDevice(options: DeviceOptions = {}) {
     visible: () => {
       for (const listener of visibleListeners) listener();
     },
+    held: () => ({
+      lookups: held.lookups.length,
+      unsubscribes: held.unsubscribes.length,
+    }),
     release,
     releaseAll: () => {
       release.lookups();
@@ -334,25 +398,34 @@ async function openOn() {
   const opened = open(
     fakeDevice({ existing: serverKey, permission: 'granted' }),
   );
-  await flush();
+  await until(
+    () => opened.server.registers.length === 1 && opened.page.state() === 'on',
+    'the opening re-sync',
+  );
+  await idle();
   assert.equal(opened.server.registers.length, 1);
   assert.equal(opened.page.state(), 'on');
   return opened;
 }
 
-// page.tsx logout: the logout answer comes after a round trip; on success
-// the page signs out, then another account signs in on this tab.
-async function switchAccount({ push, page }: Opened) {
+// page.tsx logout: the logout answer comes once the logout's device removal
+// reached `answerWhen` (a round trip in the e2e); on success the page signs
+// out, then another account signs in on this tab.
+async function switchAccount(
+  { push, page }: Opened,
+  answerWhen: () => boolean,
+  what: string,
+) {
   const done = await unblocked(
     push.logout(async () => {
-      await flush();
+      await until(answerWhen, what);
       return {};
     }),
   );
   assert.ok(done);
   page.signOut();
   page.signIn(other);
-  await flush();
+  await idle();
 }
 
 // ------------------------------------------------ e2e → node (대응표 1–14)
@@ -360,11 +433,11 @@ async function switchAccount({ push, page }: Opened) {
 // 대응표 1 (e2e 592), B4
 void test('켜기에서 권한을 거절하면 거절 문구로 바뀌고 저장 요청을 보내지 않는다', async () => {
   const { device, server, push, page } = open(fakeDevice());
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   device.control.subscribeResult = 'denied';
   push.enable();
-  await flush();
+  await idle();
   assert.equal(page.state(), 'denied');
   assert.equal(page.working(), false);
   assert.deepEqual(server.saves, []);
@@ -376,7 +449,7 @@ void test('끄기에서 기기 해지가 실패하면 서버 삭제를 보내지
   const { device, server, errors, push, page } = await openOn();
   device.control.unsubscribeFails = true;
   await push.disable();
-  await flush();
+  await idle();
   assert.deepEqual(errors, [pushOffFailed]);
   assert.equal(page.state(), 'on');
   assert.deepEqual(device.control.log, ['unsubscribe']);
@@ -385,14 +458,14 @@ void test('끄기에서 기기 해지가 실패하면 서버 삭제를 보내지
 
   const before = device.control.lookups;
   device.visible();
-  await flush();
+  await idle();
   assert.ok(device.control.lookups > before);
   assert.equal(server.registers.length, 1);
   assert.equal(page.state(), 'on');
 
   device.control.unsubscribeFails = false;
   await push.disable();
-  await flush();
+  await idle();
   assert.deepEqual(server.saves, [
     { type: 'pushUnsubscribe', endpoint: device.endpoint },
   ]);
@@ -404,17 +477,21 @@ void test('끄기에서 기기 해지가 실패하면 서버 삭제를 보내지
 void test('켜기 중 이 탭의 계정이 바뀌면 이전 계정의 subscribe 결과로 저장·해지하지 않는다', async () => {
   const opened = open(fakeDevice());
   const { device, server, push, page } = opened;
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   device.control.holdSubscribe = true;
   push.enable();
   try {
     assert.deepEqual(device.control.log, ['subscribe']);
-    await switchAccount(opened);
+    await switchAccount(
+      opened,
+      () => device.control.logoutLookups === 1,
+      'the logout lookup',
+    );
   } finally {
     device.release.subscribe();
   }
-  await flush();
+  await idle();
   // The new account's own re-sync registers the device once.
   assert.deepEqual(server.saves, []);
   assert.deepEqual(server.registers, [device.body]);
@@ -430,12 +507,20 @@ void test('끄기 중 이 탭의 계정이 바뀌면 늦게 끝난 기기 해지
   device.control.holdUnsubscribe = true;
   const disabling = push.disable();
   try {
-    await switchAccount(opened);
+    // 끄기 reached the device removal before the account changes.
+    await until(() => device.held().unsubscribes === 1, 'the 끄기 removal');
+    assert.deepEqual(device.control.log, ['unsubscribe']);
+    assert.notEqual(device.control.subscription, null);
+    await switchAccount(
+      opened,
+      () => device.held().unsubscribes === 2,
+      'the logout removal',
+    );
   } finally {
     device.release.unsubscribes();
   }
   await disabling;
-  await flush();
+  await idle();
   assert.deepEqual(server.saves, []);
 });
 
@@ -447,28 +532,36 @@ void test('로그아웃은 기기 조회를 기다리지 않고 곧바로 logout
   device.control.holdLogoutLookup = true;
   let sent = 0;
   const answer = {};
+  const pending = push.logout(async () => {
+    sent += 1;
+    return answer;
+  });
   try {
-    const pending = push.logout(async () => {
-      sent += 1;
-      return answer;
-    });
     await Promise.resolve();
     assert.equal(sent, 1);
     assert.deepEqual(device.control.log, []);
-    assert.equal(await unblocked(pending), answer);
+    await until(() => device.held().lookups === 1, 'the logout lookup');
     page.signOut();
     page.signIn(other);
-    await flush();
+    await until(
+      () => server.registers.length === 2 && page.state() === 'on',
+      'the new account to be on',
+    );
     assert.equal(server.registers.length, 2);
     assert.equal(page.state(), 'on');
     const before = device.control.lookups;
     device.release.lookups();
-    await flush();
+    await until(
+      () => device.control.lookups === before + 1,
+      'the held lookup to end',
+    );
+    await idle();
     assert.equal(device.control.lookups, before + 1);
   } finally {
     device.releaseAll();
   }
-  await flush();
+  assert.equal(await unblocked(pending), answer);
+  await idle();
   assert.deepEqual(device.control.log, []);
   assert.notEqual(device.control.subscription, null);
   assert.equal(page.state(), 'on');
@@ -480,21 +573,21 @@ void test('다시 맞추기는 폴링 중 한 번만 보내고, 실패하면 꺼
     fakeDevice({ existing: serverKey, permission: 'granted' }),
   );
   server.control.registerFails = 1;
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
   assert.equal(page.state(), 'off');
   // Later renders and decisions do not send it again.
   page.commit({});
   page.commit({});
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
 
   device.visible();
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 2);
   assert.equal(page.state(), 'on');
   page.commit({});
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 2);
   assert.deepEqual(device.control.log, []);
 });
@@ -506,20 +599,20 @@ void test('진행 중인 다시 맞추기에 탭 복귀가 겹쳐도 같은 쌍�
   );
   server.control.holdRegister = true;
   try {
-    await flush();
+    await idle();
     assert.equal(server.registers.length, 1);
     const before = device.control.lookups;
     device.visible();
-    await flush();
+    await idle();
     assert.ok(device.control.lookups > before);
     assert.equal(server.registers.length, 1);
   } finally {
     server.release();
   }
-  await flush();
+  await idle();
   assert.equal(page.state(), 'on');
   page.commit({});
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
 });
 
@@ -528,10 +621,10 @@ void test('다시 맞추기는 공개 키가 빠지거나 손상된 응답·표�
   const { device, server, page } = await openOn();
 
   page.commit({ publicKey: undefined });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'nokey');
   page.commit({ publicKey: serverKey });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'on');
   assert.deepEqual(device.control.log, []);
 
@@ -541,7 +634,7 @@ void test('다시 맞추기는 공개 키가 빠지거나 손상된 응답·표�
       'base64url',
     ),
   });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'nokey');
 
   // The same 65 bytes spelled with different unused trailing bits.
@@ -555,13 +648,13 @@ void test('다시 맞추기는 공개 키가 빠지거나 손상된 응답·표�
     Buffer.from(serverKey, 'base64url'),
   );
   page.commit({ publicKey: respelled });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'on');
   assert.deepEqual(device.control.log, []);
   assert.equal(server.registers.length, 1);
 
   page.commit({ publicKey: p256() });
-  await flush();
+  await idle();
   assert.deepEqual(device.control.log, ['unsubscribe']);
   assert.equal(device.control.subscription, null);
   assert.equal(page.state(), 'off');
@@ -572,13 +665,13 @@ void test('기기 구독의 서버 키를 알 수 없으면 켜짐으로 보이�
   const { device, server, push, page } = open(
     fakeDevice({ existing: null, permission: 'granted' }),
   );
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   assert.deepEqual(server.saves, []);
   assert.deepEqual(server.registers, []);
   assert.deepEqual(device.control.log, []);
   push.enable();
-  await flush();
+  await idle();
   assert.deepEqual(server.saves, [
     { type: 'pushSubscribe', subscription: device.body },
   ]);
@@ -591,14 +684,14 @@ void test('탭 복귀의 구독 조회가 실패하면 이전 구독으로 등�
     fakeDevice({ existing: serverKey, permission: 'granted' }),
   );
   server.control.registerFails = 1;
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
   // The device loses the subscription and the next lookup fails.
   device.control.subscription = null;
   device.control.failLookups = 1;
   const before = device.control.lookups;
   device.visible();
-  await flush();
+  await idle();
   assert.ok(device.control.lookups > before);
   assert.equal(server.registers.length, 1);
   assert.equal(page.state(), 'off');
@@ -610,13 +703,13 @@ void test('먼저 시작한 조회가 끝나지 않아도 최신 조회가 성�
     fakeDevice({ existing: serverKey, permission: 'granted', holdLookups: 1 }),
   );
   try {
-    await flush();
+    await idle();
     assert.equal(server.registers.length, 1);
     assert.equal(page.state(), 'on');
   } finally {
     device.release.lookups();
   }
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
   assert.equal(page.state(), 'on');
 });
@@ -628,20 +721,23 @@ void test('로그아웃 때 시작한 기기 해지가 끝나기 전에는 그 �
   try {
     const done = await unblocked(
       push.logout(async () => {
-        await flush();
+        await until(
+          () => device.held().unsubscribes === 1,
+          'the logout removal',
+        );
         return null;
       }),
     );
     assert.equal(done, null);
     // The removal was called and is still running.
     assert.deepEqual(device.control.log, ['unsubscribe']);
-    await flush();
+    await idle();
     assert.equal(server.registers.length, 1);
     assert.equal(page.state(), 'preparing');
   } finally {
     device.release.unsubscribes();
   }
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   assert.equal(server.registers.length, 1);
   assert.equal(device.control.subscription, null);
@@ -653,14 +749,18 @@ void test('로그아웃 때 시작한 기기 해지가 끝나기 전에는 그 �
   const { device, server, page } = opened;
   device.control.holdUnsubscribe = true;
   try {
-    await switchAccount(opened);
+    await switchAccount(
+      opened,
+      () => device.held().unsubscribes === 1,
+      'the logout removal',
+    );
     assert.deepEqual(device.control.log, ['unsubscribe']);
     assert.equal(server.registers.length, 1);
     assert.equal(page.state(), 'preparing');
   } finally {
     device.release.unsubscribes();
   }
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   assert.equal(server.registers.length, 1);
   assert.equal(device.control.subscription, null);
@@ -674,12 +774,12 @@ void test('최신 구독 조회가 끝나기 전에는 이전 결과로 켜짐·
   device.control.holdLookups = 1;
   device.visible();
   try {
-    await flush();
+    await idle();
     assert.equal(page.state(), 'preparing');
   } finally {
     device.release.lookups();
   }
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
 });
 
@@ -693,7 +793,7 @@ void test('A1 상태 판정은 첫 번째로 맞는 행이 이긴다: 7상태 �
     const device = fakeDevice(options);
     try {
       const { page } = open(device, initial);
-      await flush();
+      await idle();
       return page.state();
     } finally {
       device.releaseAll();
@@ -715,19 +815,23 @@ void test('A1 상태 판정은 첫 번째로 맞는 행이 이긴다: 7상태 �
 // V3 puts an await before subscribe().
 void test('A2 enable()이 돌아온 직후 기기 subscribe 호출이 1회다(B2, Q4)', async () => {
   const { device, page, push } = open(fakeDevice());
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
   push.enable();
   assert.deepEqual(device.control.log, ['subscribe']);
-  await flush();
+  await idle();
   assert.equal(page.state(), 'on');
 });
 
 void test('A3 subscribe()가 동기 예외를 던지면 working이 false로 돌아오고 save는 0이다(B2)', async () => {
-  const { server, page, push } = open(fakeDevice({ subscribeResult: 'throw' }));
-  await flush();
+  const { device, server, page, push } = open(
+    fakeDevice({ subscribeResult: 'throw' }),
+  );
+  await idle();
+  assert.equal(page.state(), 'off');
   push.enable();
-  await flush();
+  await idle();
+  assert.deepEqual(device.control.log, ['subscribe']);
   assert.equal(page.working(), false);
   assert.equal(page.state(), 'off');
   assert.deepEqual(server.saves, []);
@@ -736,11 +840,7 @@ void test('A3 subscribe()가 동기 예외를 던지면 working이 false로 돌�
 void test('A4 계정이 바뀐 첫 판정은 setAccount 전에도 이전 계정의 켜짐을 내지 않는다(B10)', async () => {
   const { push, page } = await openOn();
   const { account } = page;
-  assert.equal(
-    push.snapshot({ ...account, user: other, session: account.session + 1 })
-      .state,
-    'preparing',
-  );
+  assert.equal(push.snapshot({ ...account, user: other }).state, 'preparing');
   assert.equal(
     push.snapshot({ ...account, session: account.session + 1 }).state,
     'preparing',
@@ -763,7 +863,7 @@ void test('A5 setAccount 전의 snapshot은 그 자리의 공개 키로 판정�
 
 void test('A6 같은 (state, working)이면 snapshot이 같은 참조다(B1)', async () => {
   const { device, push, page } = open(fakeDevice());
-  await flush();
+  await idle();
   const off = push.snapshot(page.account);
   assert.equal(push.snapshot({ ...page.account }), off);
   device.control.holdSubscribe = true;
@@ -776,27 +876,27 @@ void test('A6 같은 (state, working)이면 snapshot이 같은 참조다(B1)', a
   } finally {
     device.release.subscribe();
   }
-  await flush();
+  await idle();
 });
 
 void test('A7 켜기의 save를 기다리는 동안 계정이 바뀌면 저장 실패에도 기기 해지·등록 없이 재조회만 한다(B3)', async () => {
   const { device, server, push, page } = open(fakeDevice());
-  await flush();
+  await idle();
   server.control.holdSave = true;
   server.control.saveFails = true;
   push.enable();
   let before = 0;
   try {
-    await flush();
+    await idle();
     assert.equal(server.saves.length, 1);
     // Another tab signed out: a poll clears the user here.
     page.commit({ user: '' });
-    await flush();
+    await idle();
     before = device.control.lookups;
   } finally {
     server.release();
   }
-  await flush();
+  await idle();
   assert.deepEqual(device.control.log, ['subscribe']);
   assert.deepEqual(server.registers, []);
   assert.equal(server.saves.length, 1);
@@ -814,7 +914,7 @@ void test('A8 로그아웃은 기기 해지가 끝나기 전에 sendLogout을 �
       sent += 1;
       return answer;
     });
-    await flush();
+    await idle();
     // The removal is called and still held.
     assert.deepEqual(device.control.log, ['unsubscribe']);
     assert.notEqual(device.control.subscription, null);
@@ -823,7 +923,7 @@ void test('A8 로그아웃은 기기 해지가 끝나기 전에 sendLogout을 �
   } finally {
     device.release.unsubscribes();
   }
-  await flush();
+  await idle();
 });
 
 void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 다시 맞추기를 시작하지 않는다(B9)', async () => {
@@ -835,7 +935,7 @@ void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 �
       noRegistration: true,
     }),
   );
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 1);
   // The answers exist before either logout, so releasing them never depends
   // on when the module calls sendLogout.
@@ -853,10 +953,10 @@ void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 �
   try {
     firstAnswer.release();
     await unblocked(first);
-    await flush();
+    await idle();
     assert.equal(page.state(), 'off');
     push.enable();
-    await flush();
+    await idle();
     assert.deepEqual(device.control.log, []);
     assert.equal(server.registers.length, 1);
   } finally {
@@ -864,7 +964,7 @@ void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 �
     secondAnswer.release();
   }
   await unblocked(second);
-  await flush();
+  await idle();
   assert.equal(server.registers.length, 2);
   assert.equal(page.state(), 'on');
 });
@@ -873,7 +973,7 @@ void test('A10 폴링으로 로그아웃되면(user 빈 값) 조회·기기 작�
   const { device, server, page } = await openOn();
   const before = device.control.lookups;
   page.commit({ user: '' });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'unknown');
   assert.equal(device.control.lookups, before);
   assert.deepEqual(device.control.log, []);
@@ -887,14 +987,24 @@ void test('A11 공개 키 검증이 역순으로 끝나도 마지막 키로 판�
   const { page } = open(fakeDevice({ permission: 'granted' }), {
     publicKey: undefined,
   });
-  await flush();
+  await idle();
+  assert.equal(page.state(), 'nokey');
+  const ended = keyChecks.ended;
+  keyChecks.holdNext = true;
+  try {
+    page.commit({ publicKey: serverKey });
+    assert.equal(keyChecks.held.length, 1);
+    page.commit({ publicKey: 'AAAA' });
+    await idle();
+    assert.equal(page.state(), 'nokey');
+  } finally {
+    keyChecks.release();
+  }
+  await until(() => keyChecks.ended === ended + 1, 'the first key check');
+  await idle();
   assert.equal(page.state(), 'nokey');
   page.commit({ publicKey: serverKey });
-  page.commit({ publicKey: 'AAAA' });
-  await flush();
-  assert.equal(page.state(), 'nokey');
-  page.commit({ publicKey: serverKey });
-  await flush();
+  await idle();
   assert.equal(page.state(), 'off');
 });
 
@@ -906,7 +1016,7 @@ void test('A12 조회 실패 두 갈래: ready() 거절은 준비 중 유지, ge
       readyFails: true,
     }),
   );
-  await flush();
+  await idle();
   assert.equal(notReady.page.state(), 'preparing');
   assert.equal(notReady.device.control.lookups, 0);
   assert.deepEqual(notReady.server.registers, []);
@@ -918,7 +1028,7 @@ void test('A12 조회 실패 두 갈래: ready() 거절은 준비 중 유지, ge
       failLookups: Number.POSITIVE_INFINITY,
     }),
   );
-  await flush();
+  await idle();
   assert.ok(failing.device.control.lookups > 0);
   assert.equal(failing.page.state(), 'off');
   assert.deepEqual(failing.server.registers, []);
@@ -933,24 +1043,34 @@ void test('A13 stop() 뒤 늦게 끝난 조회는 다시 맞추기·키 불일�
     });
     const { server, push, page, stop } = open(device);
     try {
-      await flush();
+      await idle();
       assert.equal(page.state(), 'preparing');
       stop();
     } finally {
       device.release.lookups();
     }
-    await flush();
+    await idle();
     assert.deepEqual(server.registers, []);
     assert.deepEqual(device.control.log, []);
     assert.equal(page.state(), 'off');
     // The tab-return listener is gone too.
     const before = device.control.lookups;
     device.visible();
-    await flush();
+    await idle();
     assert.equal(device.control.lookups, before);
 
+    // The restart reads the device again: nothing runs on the old result.
+    device.control.holdLookups = 1;
     const stopAgain = push.start();
-    await flush();
+    try {
+      await until(() => device.held().lookups === 1, 'the restart lookup');
+      await idle();
+      assert.deepEqual(server.registers, []);
+      assert.deepEqual(device.control.log, []);
+    } finally {
+      device.release.lookups();
+    }
+    await idle();
     if (key === serverKey) {
       assert.equal(server.registers.length, 1);
       assert.equal(page.state(), 'on');
@@ -968,12 +1088,17 @@ void test('A14 탭 복귀에서 권한이 거절로 바뀌면 조회가 붙잡�
   device.control.holdLookups = 1;
   device.control.permission = 'denied';
   const before = notified();
+  const lookups = device.control.lookups;
   try {
     device.visible();
     assert.ok(notified() > before);
     assert.equal(page.state(), 'denied');
+    await until(() => device.held().lookups === 1, 'the held lookup');
+    assert.equal(page.state(), 'denied');
   } finally {
     device.release.lookups();
   }
-  await flush();
+  await idle();
+  assert.equal(device.held().lookups, 0);
+  assert.equal(device.control.lookups, lookups + 1);
 });
