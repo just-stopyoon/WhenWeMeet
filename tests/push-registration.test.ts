@@ -837,17 +837,22 @@ void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 �
   );
   await flush();
   assert.equal(server.registers.length, 1);
-  let releaseFirst = () => {};
-  let releaseSecond = () => {};
-  const first = push.logout(
-    () => new Promise<object>((resolve) => (releaseFirst = () => resolve({}))),
-  );
-  const second = push.logout(
-    () => new Promise<object>((resolve) => (releaseSecond = () => resolve({}))),
-  );
+  // The answers exist before either logout, so releasing them never depends
+  // on when the module calls sendLogout.
+  const answer = () => {
+    let release = () => {};
+    const promise = new Promise<object>((resolve) => {
+      release = () => resolve({});
+    });
+    return { promise, release };
+  };
+  const firstAnswer = answer();
+  const secondAnswer = answer();
+  const first = push.logout(() => firstAnswer.promise);
+  const second = push.logout(() => secondAnswer.promise);
   try {
-    releaseFirst();
-    await first;
+    firstAnswer.release();
+    await unblocked(first);
     await flush();
     assert.equal(page.state(), 'off');
     push.enable();
@@ -855,10 +860,10 @@ void test('A9 겹친 logout은 마지막 호출이 끝날 때까지 켜기와 �
     assert.deepEqual(device.control.log, []);
     assert.equal(server.registers.length, 1);
   } finally {
-    releaseFirst();
-    releaseSecond();
+    firstAnswer.release();
+    secondAnswer.release();
   }
-  await second;
+  await unblocked(second);
   await flush();
   assert.equal(server.registers.length, 2);
   assert.equal(page.state(), 'on');
