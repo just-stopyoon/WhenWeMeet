@@ -5,16 +5,15 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { meetingApi } from '../lib/meeting-api';
-import type { MeetingRequest, MeetingResponse } from '../lib/meeting-contract';
+import type { MeetingResponse } from '../lib/meeting-contract';
 import {
   browserPushDevice,
   createPushRegistration,
+  type PushServer,
   type PushSnapshot,
 } from '../lib/push-registration';
 
-type PushSubscribe = Extract<MeetingRequest, { type: 'pushSubscribe' }>;
-type PushUnsubscribe = Extract<MeetingRequest, { type: 'pushUnsubscribe' }>;
-type Save = <R extends PushSubscribe | PushUnsubscribe>(
+type Save = <R extends Parameters<PushServer['save']>[0]>(
   payload: R,
 ) => Promise<MeetingResponse<R> | null>;
 

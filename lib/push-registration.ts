@@ -115,7 +115,7 @@ function subscriptionBody(
 const identityOf = (account: PushAccount) =>
   `${account.user}\n${account.session}`;
 
-// Ownership (.utmp/ticket-28-1/ownership.md): every async step remembers
+// Ownership (#28): every async step remembers
 // the epoch it started in and applies its next device call, server call or
 // state change only while that epoch is still current. The epoch moves on
 // any change of the signed-in account (this tab, another tab seen by a poll,
@@ -325,7 +325,8 @@ export function createPushRegistration({
         if (next.user) signIns += 1;
       }
       identity = nextIdentity;
-      account = next;
+      // A copy: a caller reusing one object must not change what we compare.
+      account = { ...next };
       if (next.publicKey && next.publicKey !== previous.publicKey)
         verify(next.publicKey);
       // A new account, session or key decides again.
@@ -450,6 +451,9 @@ export function createPushRegistration({
     // never reaches the screen, and it stops if another sign-in came after
     // it started. After the answer (either way) the device is read again.
     logout: async <T>(sendLogout: () => Promise<T>): Promise<T> => {
+      // Before any account came in, the signed-out one counts as committed,
+      // so the first sign-in after this logout is a new sign-in.
+      identity ??= identityOf(account);
       epoch += 1;
       registered = null;
       releasing += 1;
