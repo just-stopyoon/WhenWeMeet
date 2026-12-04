@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { meetingApi } from '../lib/meeting-api';
+import { readEntry } from '../lib/room-entry';
 import type { Room } from '../lib/meeting';
 import type {
   MeetingRequest,
@@ -103,10 +104,9 @@ export function useMeetingSync({
       if (!lifecycle.mounted || lifecycle.ready || lifecycle.request) return;
       // Read once at the first attempt so failures and retries keep it.
       if (lifecycle.invite === undefined) {
-        const params = new URLSearchParams(window.location.search);
-        lifecycle.invite = params.get('join');
-        // Any join key, even an empty one, means the room is dropped (S3).
-        lifecycle.room = params.has('join') ? null : params.get('room');
+        const entry = readEntry(window.location.search);
+        lifecycle.invite = entry.invite;
+        lifecycle.room = entry.room;
       }
       const attempt = ++lifecycle.attempt;
       const request: InitialRequest = { controller: new AbortController() };

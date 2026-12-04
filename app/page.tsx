@@ -27,6 +27,7 @@ import {
   linkUrlError,
   regionVoteError,
 } from '../lib/room-rules';
+import { decideEntry } from '../lib/room-entry';
 import { useKoreanToday } from '../hooks/use-korean-today';
 import { useMeetingSync } from '../hooks/use-meeting-sync';
 import { usePushNotifications } from '../hooks/use-push-notifications';
@@ -62,85 +63,6 @@ function dismissPushPrompt() {
   } catch {
     // The sheet still closes; it may ask again on this device.
   }
-}
-
-// The fields the room screen reads when a /?room= entry opens a room, with
-// nested types and the fields each stage needs (issue #14 T4 final review,
-// final review Spec 4). A room the home list can show may still lack them.
-// Only the entry target is checked; the full list keeps its existing checks.
-const datedStages = ['confirm', 'region', 'tie', 'final'];
-function isOpenableRoom(room: Room) {
-  const r = room as Partial<Record<keyof Room, unknown>>;
-  const strings = (value: unknown) =>
-    Array.isArray(value) && value.every((item) => typeof item === 'string');
-  const record = (value: unknown): value is Record<string, unknown> =>
-    !!value && typeof value === 'object' && !Array.isArray(value);
-  const recordOf = (value: unknown, item: (entry: unknown) => boolean) =>
-    record(value) && Object.values(value).every(item);
-  // A day that exists on the calendar (the screen formats and adds days).
-  const day = (value: unknown) => {
-    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))
-      return false;
-    const parsed = new Date(`${value}T00:00:00Z`);
-    return (
-      !Number.isNaN(parsed.getTime()) &&
-      parsed.toISOString().slice(0, 10) === value
-    );
-  };
-  const slot = (value: unknown) =>
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}\|(점심|저녁)$/.test(value) &&
-    day(value.split('|')[0]);
-  // The saving contract: absolute http(s) URLs (the cards parse them).
-  const httpUrl = (value: unknown) => {
-    if (typeof value !== 'string') return false;
-    try {
-      const url = new URL(value);
-      return url.protocol === 'http:' || url.protocol === 'https:';
-    } catch {
-      return false;
-    }
-  };
-  const link = (value: unknown) =>
-    record(value) &&
-    typeof value.id === 'string' &&
-    httpUrl(value.url) &&
-    typeof value.name === 'string' &&
-    (value.category === 'food' || value.category === 'cafe');
-  const stage = r.stage;
-  if (
-    typeof stage !== 'string' ||
-    !['schedule', 'date', ...datedStages, 'closed'].includes(stage)
-  )
-    return false;
-  return (
-    typeof r.id === 'string' &&
-    typeof r.code === 'string' &&
-    typeof r.title === 'string' &&
-    typeof r.host === 'string' &&
-    day(r.start) &&
-    day(r.end) &&
-    typeof r.size === 'number' &&
-    typeof r.round === 'number' &&
-    (r.regionRevision === undefined || typeof r.regionRevision === 'number') &&
-    strings(r.members) &&
-    strings(r.attendees) &&
-    strings(r.regions) &&
-    recordOf(r.responses, strings) &&
-    recordOf(r.votes, strings) &&
-    (r.memberNames === undefined ||
-      recordOf(r.memberNames, (name) => typeof name === 'string')) &&
-    (r.confirmations === undefined ||
-      recordOf(r.confirmations, (value) => typeof value === 'boolean')) &&
-    (r.tied === undefined || strings(r.tied)) &&
-    (datedStages.includes(stage)
-      ? slot(r.date)
-      : r.date === undefined || typeof r.date === 'string') &&
-    (stage !== 'final' ||
-      (typeof r.region === 'string' &&
-        Array.isArray(r.links) &&
-        r.links.every(link)))
-  );
 }
 
 export default function Home() {
@@ -405,16 +327,10 @@ export default function Home() {
   function consumeEntry(snapshot: MeetingSnapshot) {
     const id = roomEntry.current;
     if (id === null || !snapshot.user) return false;
-    const target = snapshot.rooms.find((r) => r.id === id);
-    // Checked before anything changes, so a broken room never half-opens.
-    const openable =
-      !!target &&
-      isOpenableRoom(target) &&
-      target.members.includes(snapshot.user) &&
-      !expired(target);
+    const entry = decideEntry(snapshot, id, today);
     roomEntry.current = null;
     window.history.replaceState(null, '', '/');
-    if (target && openable) openRoom(target, snapshot.user);
+    if ('open' in entry) openRoom(entry.open, snapshot.user);
     else {
       setView('home');
       setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
