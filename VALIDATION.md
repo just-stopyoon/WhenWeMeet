@@ -1,5 +1,55 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-04 서버 이전 실제 배포 확인(#21)
+
+이슈 #21(사람 작업, 상위 이슈 #20). PR 1(#24) 병합 뒤 운영 `whenmeet.net`에서 사람이 한 확인과 GitHub Actions 실행 기록을 모은 절입니다. 데이터는 [새로 시작](2026-12-02 사용자 결정)이라 runbook의 [이전] 데이터 넣기는 하지 않았습니다. 이 절을 쓴 에이전트는 운영 Cloudflare·D1·R2·GA4·`whenmeet.net`을 조회하거나 workflow를 실행하지 않았고, GitHub 실행 기록만 `gh run view`로 읽었습니다. 아래 "사용자 확인"은 사용자가 조율에게 알린 결과이고, 에이전트가 다시 보지 않았습니다. Time Travel bookmark 값은 #21 댓글에만 있고 여기에 옮기지 않습니다.
+
+### 사람 확인 ①–⑥ (`docs/runbook/server-migration.md` "사람 확인")
+
+| 항목                                             | 결과             | 근거                                                            |
+| ------------------------------------------------ | ---------------- | --------------------------------------------------------------- |
+| ① 새 도메인에서 새로 가입한 계정 로그인          | 통과(2026-12-04) | 사용자 확인. 가입·로그인에서 1102(CPU 한도) 오류 없음           |
+| ② 서로 다른 두 계정으로 모임 생성·참가·일정 제출 | 통과(2026-12-04) | 사용자 확인("두 계정 시험이랑 아이폰 알림 다 됐어")             |
+| ③ 알림 켜기·받기(iPhone 홈 화면 앱)              | 통과(2026-12-04) | 사용자 확인(②와 같은 답). 잠금 화면 알림 수신, 눌러서 모임 열림 |
+| ④ GA4 실시간 방문·이벤트                         | 통과(2026-12-04) | 사용자 확인("GA4 실시간에 방문 찍혔어", "이벤트도 찍혔어")      |
+| ⑤ Vercel 주소가 `?join=`을 유지해 이동           | 미확인           | PR 2(#23, 2027-01-16 병합 예정) 뒤에 확인                       |
+| ⑥ 예산 알림 설정                                 | 통과             | 사용자 확인. 계정 예산 알림 $1                                  |
+
+### 배포·마이그레이션 실행 기록 (GitHub Actions)
+
+| 실행                                                                                                                                     | 시각(UTC)        | 대상 SHA  | 결과                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Deploy` [46827382319](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46827382319) (`workflow_run`, PR 1 병합 뒤 첫 자동 배포) | 2026-12-02 06:47 | `0a53e39` | 예상된 멈춤(실행 결론 failure). `migration-status: pending 0000_shared_rooms.sql 0001_account_profiles.sql 0002_push_subscriptions.sql`, `release: stopped: migrations pending (…); run the migrate workflow` |
+| `Migrate` [46827892260](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46827892260) (`workflow_dispatch`, 실행자 `leegusrb`)   | 2026-12-02 06:51 | `0a53e39` | 성공. `release: backup whenwemeet-backup/migrate/…-0a53e39….sql 240 bytes confirmed` → 0000–0002 적용 → `migration-status: none` → 배포, `whenmeet.net (custom domain)`, `release: deployed`                  |
+| `Migrate` [46830391584](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46830391584) (`workflow_dispatch`, `leegusrb`)          | 2026-12-02 07:09 | `0a53e39` | 성공. `migration-status: none`이라 백업·적용 없이 배포만, `release: deployed`                                                                                                                                 |
+| `Migrate` [46830720864](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/46830720864) (`workflow_dispatch`, `leegusrb`)          | 2026-12-02 07:12 | `0a53e39` | 성공. 위와 같이 배포만                                                                                                                                                                                        |
+| `Deploy` [47048900989](https://github.com/just-stopyoon/WhenWeMeet/actions/runs/47048900989) (`workflow_run`, PR #26 병합 뒤)            | 2026-12-03 06:17 | `94876d2` | 성공. `migration-status: none` → 배포, `whenmeet.net (custom domain)`, `release: deployed 94876d2…`                                                                                                           |
+
+### 첫 단계 실측
+
+- 협업자 실행: 저장소 소유자가 아닌 협업자 `leegusrb`가 `Migrate`를 `workflow_dispatch`로 실행해 성공했습니다(GitHub 실행 기록).
+- R2 백업: 빈 DB 백업 업로드와 다시 받은 크기 확인이 240바이트로 통과했습니다(실행 46827892260 로그). 로컬 관측(PR 1 절 "일회 실측" T3)의 239바이트와 1바이트 다릅니다.
+- 토큰 권한: Workers·D1·R2 편집만 준 토큰(Zone 권한 없음)으로 커스텀 도메인 배포가 됐습니다. 배포 성공은 GitHub 실행 기록, 토큰 범위는 사용자 확인입니다.
+- 자동 배포 대상: PR #26 병합 뒤 `Deploy`가 `workflow_run`으로 병합 커밋 `94876d2`를 대상으로 잡아 배포했습니다(실행 47048900989).
+- 1102: 가입·로그인에서 나지 않았습니다(사용자 확인, ①).
+
+### 시험 정리 (사용자 확인, #21 체크·댓글)
+
+- 빈 스키마 bookmark를 첫 Migrate 직후 기록했습니다(#21 댓글 2026-12-02T06:58Z).
+- 두 번째 버전을 만든 뒤 `wrangler rollback`을 한 번 시험했습니다. rollback 명령은 GitHub 밖에서 실행해 그 출력은 이 절의 근거에 없습니다. 같은 SHA로 다시 배포한 `Migrate` 2회(07:09·07:12)가 실행 기록에 있습니다.
+- 시험 기기 로그아웃·홈 화면 앱·알림 권한 지우기, 빈 스키마 bookmark로 복원, `d1_migrations` 0000–0002와 앱 테이블 7개 0행 확인 뒤 정리 뒤 bookmark를 기록했습니다(#21 댓글 2026-12-02T07:14Z).
+
+### PR 1 절 "미검증"에서 풀린 것
+
+운영 배포(첫 자동 배포의 멈춤, Migrate의 백업·적용·판정, 커스텀 도메인 연결), `workflow_run` 실물, 협업자 `workflow_dispatch`, 토큰 권한, 운영 Host의 GA4 수신(④), 새 도메인 알림 수신(③), runbook의 Time Travel `info`·`restore`·`rollback`·원격 `d1 execute`(사용자 실행).
+
+### 미확인
+
+- ⑤와 주소 이동 흐름 a(옛 초대 링크 → 새 주소 → "찾을 수 없는 코드" 안내)·b(열어 둔 옛 탭의 연결 오류와 저장 거절 문구)·c(옛 홈 화면 아이콘 → 새 주소): PR 2(#23) 병합·Vercel Ready 뒤에 확인합니다.
+- [새로 시작] 절차의 공개 직전 앱 테이블 0행 재확인과 카톡 공지: 이 절의 근거에 기록이 없습니다.
+- `*.workers.dev` 꺼짐, `concurrency` 줄 서기, 명령 하나가 10분 제한을 넘는 경우, `main`이 아닌 브랜치에서 `Migrate`를 실행할 때의 거절: 실행 기록이 없습니다.
+- rollback 시험의 명령 출력과 되돌린 버전, 정리 뒤 행 수 확인의 출력: 사용자 확인만 있고 에이전트가 보지 않았습니다.
+
 ## 2026-12-03 모임 규칙을 한 곳으로(lib/room-rules.ts): 화면·서버 판정과 실패 문구 맞추기
 
 이슈 #25(용어집 → 티켓 ①–③, PR 하나). 브랜치 `refactor/room-rules`의 마지막 코드 커밋 `af607b2`(티켓 ③ 검수 반영)를 macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨고, 아래 전체 검증은 코드가 같은 `af607b2`의 결과입니다. 동작 비교의 기준 커밋은 main `0a53e39`입니다. 티켓별 기록과 로그는 `.utmp/ticket-25-1-summary.md`–`.utmp/ticket-25-3-summary.md`에 있습니다(커밋하지 않음). 아래 표는 로컬 테스트 서버(`127.0.0.1:4317`)와 실행별 임시 D1에서 확인한 결과입니다.
