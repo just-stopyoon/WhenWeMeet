@@ -362,3 +362,100 @@ test('/?room= 대상 모임이 단계별 필수값을 갖추면 확정 단계도
   await expect(page.locator('.toast')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+// A kept entry survives a failed sign-in and is used only once (issue #30).
+// Mocked list in one document: no reload between the steps.
+const keptRoom = {
+  id: 'kept-room',
+  code: 'KEPTROOM0000',
+  title: '보관한 진입 모임',
+  stage: 'schedule',
+  host: 'entry-user',
+  members: ['entry-user', 'friend'],
+  responses: {},
+  start: '2099-01-01',
+  end: '2099-01-20',
+  size: 2,
+  mode: 'all',
+  regions: [],
+  votes: {},
+  round: 1,
+  attendees: [],
+  links: [],
+  emails: {},
+};
+const keptList = { user: 'entry-user', nickname: '진입', rooms: [keptRoom] };
+
+async function signIn(page: Page) {
+  await page.getByLabel('아이디', { exact: true }).fill('entry-user');
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+}
+
+test('로그인 전 /?room= 진입은 로그인 실패 뒤에도 보관했다가 다음 로그인 성공 때 그 모임을 연다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    if (posts.length === 1)
+      await route.fulfill({
+        status: 400,
+        json: { error: '로그인을 다시 시도해 주세요.' },
+      });
+    else await route.fulfill({ json: keptList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await signIn(page);
+  await expect(page.getByRole('alert')).toHaveText(
+    '로그인을 다시 시도해 주세요.',
+  );
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
+  );
+  await expect(
+    page.getByLabel('숫자 4자리 비밀번호', { exact: true }),
+  ).toHaveValue('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page.locator('header b')).toHaveText(keptRoom.title);
+  await expect(page).toHaveURL(/\/$/);
+  expect(posts).toEqual(['login', 'login']);
+});
+
+test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로그인하면 홈을 보인다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    const type = (route.request().postDataJSON() as { type: string }).type;
+    posts.push(type);
+    await route.fulfill({ json: type === 'logout' ? {} : keptList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await signIn(page);
+  await expect(page.locator('header b')).toHaveText(keptRoom.title);
+  await page.getByRole('button', { name: '내 모임으로', exact: true }).click();
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '내 계정', exact: true })
+    .getByRole('button', { name: '로그아웃', exact: true })
+    .click();
+  await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('진입님');
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await expect(page.locator('header b')).not.toHaveText(keptRoom.title);
+  await expect(page).toHaveURL(/\/$/);
+  expect(posts).toEqual(['login', 'logout', 'login']);
+});
