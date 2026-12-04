@@ -64,9 +64,10 @@ export function usePushNotifications({
     () => push.snapshot({ ready, user, session, publicKey }),
     getServerSnapshot,
   );
+  // Every commit, as the permission may have changed with the same account.
   useLayoutEffect(() => {
     push.setAccount({ ready, user, session, publicKey });
-  }, [push, ready, user, session, publicKey]);
+  });
   useEffect(() => push.start(), [push]);
 
   return {

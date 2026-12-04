@@ -162,6 +162,8 @@ export function createPushRegistration({
   // lookups are superseded: their results and their waiting are ignored.
   let lookupId = 0;
   let settledId = 0;
+  // The permission the last committed account was judged with.
+  let seenPermission: NotificationPermission | undefined;
   const listeners = new Set<() => void>();
 
   function stateFor(next: PushAccount): PushState {
@@ -196,7 +198,7 @@ export function createPushRegistration({
 
   // Reads the device's real subscription. Resolves with it when this is
   // still the latest lookup and it succeeded; undefined otherwise.
-  async function lookup() {
+  async function lookup(retryFailed = false) {
     if (!api.supported()) return undefined;
     const id = ++lookupId;
     const started = epoch;
@@ -228,6 +230,10 @@ export function createPushRegistration({
         epoch: started,
         ok,
       };
+      // A tab return retries failed pairs only after its own lookup
+      // succeeded, before the result is judged, so a pair failing again
+      // during this return waits for the next one.
+      if (retryFailed && ok) failed.clear();
       return ok ? subscription : undefined;
     } catch {
       if (id === lookupId) settledId = id;
@@ -319,6 +325,19 @@ export function createPushRegistration({
     // Called after each commit with that render's account.
     setAccount: (next: PushAccount) => {
       const previous = account;
+      const permission = api.permission();
+      // Called after every commit: an unchanged account and permission has
+      // nothing new to judge. Permission changes outside React (settings).
+      if (
+        identity !== null &&
+        next.ready === previous.ready &&
+        next.user === previous.user &&
+        next.publicKey === previous.publicKey &&
+        next.session === previous.session &&
+        permission === seenPermission
+      )
+        return;
+      seenPermission = permission;
       const nextIdentity = identityOf(next);
       if (identity !== null && identity !== nextIdentity) {
         epoch += 1;
@@ -354,12 +373,7 @@ export function createPushRegistration({
       running = true;
       void lookup();
       const stopVisible = api.onVisible(() => {
-        // Retry only failed pairs, and only after the fresh lookup succeeded.
-        void lookup().then((found) => {
-          if (found === undefined) return;
-          failed.clear();
-          changed();
-        });
+        void lookup(true);
         // The permission is read again on the next snapshot.
         changed();
       });
