@@ -610,12 +610,8 @@ export default function Home() {
     if (loggingOut.current) return;
     loggingOut.current = true;
     try {
-      // R2 and user decision A: start dropping this device's subscription
-      // (not waited for), then send logout right away. A save already
-      // running finishes first; logout is still sent exactly once.
-      push.releaseDevice();
-      const done = await sendAfterSave({ type: 'logout' });
-      push.logoutDone();
+      // A save already running finishes first; logout is sent exactly once.
+      const done = await push.logout(() => sendAfterSave({ type: 'logout' }));
       if (!done) return;
     } finally {
       loggingOut.current = false;

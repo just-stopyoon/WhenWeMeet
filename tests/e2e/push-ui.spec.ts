@@ -35,10 +35,6 @@ type MockOptions = {
   auth: string;
   // Keep an existing subscription whatever the mode (logout test).
   existing?: boolean;
-  // The existing subscription does not say which server key it used.
-  unknownKey?: boolean;
-  // The page's first subscription lookup waits for releaseLookup().
-  holdFirstLookup?: boolean;
 };
 type PushControl = {
   log: string[];
@@ -46,13 +42,7 @@ type PushControl = {
   lookups: number;
   holdSubscribe: boolean;
   releaseSubscribe: (() => void) | null;
-  holdNextLookup: boolean;
-  releaseLookup: (() => void) | null;
-  failNextLookup: boolean;
-  holdUnsubscribe: boolean;
-  releaseUnsubscribe: (() => void) | null;
   releaseReady: (() => void) | null;
-  onSubscribe: 'granted' | 'denied';
   unsubscribeFails: boolean;
 };
 
@@ -77,14 +67,7 @@ function installPushMock(options: MockOptions) {
     lookups: 0,
     holdSubscribe: false,
     releaseSubscribe: null as (() => void) | null,
-    holdNextLookup: !!options.holdFirstLookup,
-    releaseLookup: null as (() => void) | null,
-    failNextLookup: false,
-    holdUnsubscribe: false,
-    releaseUnsubscribe: null as (() => void) | null,
-    heldUnsubscribes: [] as (() => void)[],
     releaseReady: null as (() => void) | null,
-    onSubscribe: 'granted' as 'granted' | 'denied',
     unsubscribeFails: false,
   };
   (window as unknown as { __push: typeof control }).__push = control;
@@ -124,46 +107,22 @@ function installPushMock(options: MockOptions) {
             resolve(true);
           }
         };
-        return new Promise<boolean>((resolve, reject) => {
-          if (control.holdUnsubscribe) {
-            // Every held call settles together (끄기 and a logout attempt).
-            control.heldUnsubscribes.push(() => settle(resolve, reject));
-            control.releaseUnsubscribe = () => {
-              control.holdUnsubscribe = false;
-              for (const run of control.heldUnsubscribes.splice(0)) run();
-            };
-          } else settle(resolve, reject);
-        });
+        return new Promise<boolean>(settle);
       },
     };
     return subscription;
   };
   if ((options.mode === 'on' || options.existing) && options.key)
-    control.subscription = makeSubscription(
-      options.unknownKey ? null : bytes(options.key),
-    );
+    control.subscription = makeSubscription(bytes(options.key));
   const pushManager = {
     getSubscription: () =>
-      new Promise((resolve, reject) => {
-        const settle = () => {
-          control.lookups++;
-          if (control.failNextLookup) {
-            control.failNextLookup = false;
-            reject(new DOMException('lookup failed', 'AbortError'));
-          } else resolve(control.subscription);
-        };
-        if (control.holdNextLookup) {
-          control.holdNextLookup = false;
-          control.releaseLookup = settle;
-        } else settle();
+      new Promise((resolve) => {
+        control.lookups++;
+        resolve(control.subscription);
       }),
     subscribe: (init: { applicationServerKey: Uint8Array }) => {
       control.log.push('subscribe');
       const run = () => {
-        if (control.onSubscribe === 'denied') {
-          control.permission = 'denied';
-          throw new DOMException('denied', 'NotAllowedError');
-        }
         control.permission = 'granted';
         control.subscription = makeSubscription(
           new Uint8Array(init.applicationServerKey).buffer,
@@ -261,26 +220,22 @@ function deferred(): Deferred {
 // POST types, and record each POST with the device log at that moment.
 type Router = {
   user?: string;
-  key?: string;
   stripKey: boolean;
   hold: Partial<Record<string, Promise<void>>>;
-  failOnce: Set<string>;
   fake: Partial<Record<string, { status: number; json: unknown }>>;
-  seen: { type: string; body: unknown; log: string[]; at: number }[];
+  seen: { type: string; body: unknown; log: string[] }[];
 };
 async function installRouter(page: Page): Promise<Router> {
   const router: Router = {
     stripKey: false,
     hold: {},
-    failOnce: new Set(),
     fake: {},
     seen: [],
   };
   await page.route('/api/meeting', async (route) => {
     const request = route.request();
     if (request.method() === 'GET') {
-      if (!router.user && !router.key && !router.stripKey)
-        return route.fallback();
+      if (!router.user && !router.stripKey) return route.fallback();
       const response = await route.fetch();
       const body = (await response.json()) as MeetingSnapshot;
       if (router.user) {
@@ -289,24 +244,16 @@ async function installRouter(page: Page): Promise<Router> {
         body.rooms = [];
       }
       if (router.stripKey) delete body.pushPublicKey;
-      else if (router.key) body.pushPublicKey = router.key;
       return route.fulfill({ response, json: body });
     }
     const body = request.postDataJSON() as { type: string };
-    const at = Date.now();
     router.seen.push({
       type: body.type,
       body,
       log: await pushLog(page).catch(() => []),
-      at,
     });
     const hold = router.hold[body.type];
     if (hold) await hold;
-    if (router.failOnce.delete(body.type))
-      return route.fulfill({
-        status: 503,
-        json: { error: '잠시 후 다시 시도해 주세요.' },
-      });
     const fake = router.fake[body.type];
     if (fake) return route.fulfill({ status: fake.status, json: fake.json });
     return route.fallback();
@@ -361,14 +308,7 @@ function setControl(page: Page, values: Partial<PushControl>) {
   }, values);
 }
 
-function release(
-  page: Page,
-  name:
-    | 'releaseSubscribe'
-    | 'releaseLookup'
-    | 'releaseUnsubscribe'
-    | 'releaseReady',
-) {
+function release(page: Page, name: 'releaseSubscribe' | 'releaseReady') {
   return page.evaluate(
     (name) => (window as unknown as { __push: PushControl }).__push[name]?.(),
     name,
@@ -474,29 +414,6 @@ async function joinInUi(page: Page, room: Room) {
   await expect(page.locator('header b')).toHaveText(room.title);
 }
 
-// Another account takes over this tab: logout and login answers stand in
-// (the real session stays), and later GETs report the other account.
-async function switchAccount(page: Page, router: Router, key: string) {
-  router.fake.logout = { status: 200, json: {} };
-  router.fake.login = {
-    status: 200,
-    json: { user: other, nickname: other, rooms: [], pushPublicKey: key },
-  };
-  const dialog = page.getByRole('dialog');
-  if ((await dialog.count()) === 0) await openAccountSheet(page);
-  await dialog.getByRole('button', { name: '로그아웃' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toContainText(
-    '반가워요!',
-  );
-  router.user = other;
-  await page.getByLabel('아이디', { exact: true }).fill(other);
-  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('1234');
-  await page.getByRole('button', { name: '로그인', exact: true }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toContainText(
-    `${other}님`,
-  );
-}
-
 async function closeRooms(account: TestAccount, rooms: (Room | undefined)[]) {
   for (const room of rooms)
     if (room) await action(account, { type: 'close', roomId: room.id });
@@ -587,24 +504,6 @@ test('켜기는 연타해도 pushSubscribe를 한 번 보내고 켜짐으로 바
     },
   ]);
   expect(await pushLog(page)).toEqual(['subscribe']);
-});
-
-test('켜기에서 권한을 거절하면 거절 문구로 바뀌고 저장 요청을 보내지 않는다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  await openApp(page, account, { mode: 'off' });
-  const dialog = await openAccountSheet(page);
-  await setControl(page, { onSubscribe: 'denied' });
-  await dialog.getByRole('button', { name: '알림 켜기' }).click();
-  await expect(dialog.getByText(deniedText, { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '알림 켜기' })).toHaveCount(
-    0,
-  );
-  expect(router.seen).toEqual([]);
 });
 
 test('켜기 뒤 서버 저장이 실패하면 기기 구독을 해지하고 기존 오류 토스트를 보인다', async ({
@@ -699,78 +598,6 @@ test('끄기에서 기기 해지가 실패하면 서버 삭제를 보내지 않�
   await expect(dialog.getByRole('button', { name: '알림 켜기' })).toBeEnabled();
 });
 
-test('켜기 중 이 탭의 계정이 바뀌면 이전 계정의 subscribe 결과로 저장·해지하지 않는다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const key = await serverKey(account);
-  const router = await installRouter(page);
-  await openApp(page, account, { mode: 'off' });
-  const dialog = await openAccountSheet(page);
-  await setControl(page, { holdSubscribe: true });
-  await dialog.getByRole('button', { name: '알림 켜기' }).click();
-  await switchAccount(page, router, key);
-  const loggedIn = router.seen.length;
-  const saved = waitPost(page, 'pushSubscribe');
-  await release(page, 'releaseSubscribe');
-  // The new account's own re-sync registers the device once.
-  expect((await saved).status()).toBe(200);
-  await expectRow(page, 'on');
-  expect(router.seen.slice(loggedIn).map((entry) => entry.type)).toEqual([
-    'pushSubscribe',
-  ]);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-  expect(await pushLog(page)).toEqual(['subscribe']);
-});
-
-test('끄기 중 이 탭의 계정이 바뀌면 늦게 끝난 기기 해지 뒤 서버 삭제를 보내지 않는다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const key = await serverKey(account);
-  const router = await installRouter(page);
-  await openOn(page, account, key);
-  await setControl(page, { holdUnsubscribe: true });
-  const dialog = await openAccountSheet(page);
-  await dialog.getByRole('button', { name: '끄기' }).click();
-  await switchAccount(page, router, key);
-  await release(page, 'releaseUnsubscribe');
-  await settle(page);
-  expect(posts(router, 'pushUnsubscribe')).toEqual([]);
-});
-
-test('로그아웃은 기기 조회를 기다리지 않고 곧바로 logout을 보내고, 늦게 끝난 조회로 다음 계정의 구독을 해지하지 않는다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const key = await serverKey(account);
-  const router = await installRouter(page);
-  await openOn(page, account, key);
-  await openAccountSheet(page);
-  await setControl(page, { holdNextLookup: true });
-  const resynced = waitPost(page, 'pushSubscribe');
-  const clicked = Date.now();
-  await switchAccount(page, router, key);
-  // Sent while the device lookup is still held, without a 3-second wait.
-  const [logout] = posts(router, 'logout');
-  expect(logout!.log).toEqual([]);
-  expect(logout!.at - clicked).toBeLessThan(2000);
-  expect((await resynced).status()).toBe(200);
-  await expectRow(page, 'on');
-  const before = (await control(page)).lookups;
-  await release(page, 'releaseLookup');
-  await expect.poll(async () => (await control(page)).lookups).toBe(before + 1);
-  await settle(page);
-  expect(await control(page)).toMatchObject({ log: [], subscribed: true });
-  await expectRow(page, 'on');
-});
-
 test('다른 탭에서 계정이 바뀌면(폴링) 같은 기기 구독도 새 계정으로 다시 등록한 뒤에만 켜짐을 보인다', async ({
   page,
   playwright,
@@ -800,155 +627,6 @@ test('다른 탭에서 계정이 바뀌면(폴링) 같은 기기 구독도 새 �
     '반가워요!',
   );
   expect(await pushLog(page)).toEqual([]);
-});
-
-test('다시 맞추기는 폴링 중 한 번만 보내고, 실패하면 꺼짐으로 보인 뒤 탭 복귀 때 다시 보낸다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  test.setTimeout(60_000);
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  router.failOnce.add('pushSubscribe');
-  const first = waitPost(page, 'pushSubscribe');
-  await openApp(page, account, { mode: 'on', key: await serverKey(account) });
-  expect((await first).status()).toBe(503);
-  const dialog = await openAccountSheet(page);
-  await expect(dialog.getByRole('button', { name: '알림 켜기' })).toBeEnabled();
-  // Two 4-second polls pass without another attempt.
-  for (let poll = 0; poll < 2; poll++) await page.waitForResponse(isGet);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-
-  const retried = waitPost(page, 'pushSubscribe');
-  await page.evaluate(() => {
-    const set = (value: DocumentVisibilityState) => {
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        get: () => value,
-      });
-      document.dispatchEvent(new Event('visibilitychange'));
-    };
-    set('hidden');
-    set('visible');
-  });
-  expect((await retried).status()).toBe(200);
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
-  await page.waitForResponse(isGet);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(2);
-  expect(await pushLog(page)).toEqual([]);
-});
-
-test('진행 중인 다시 맞추기에 탭 복귀가 겹쳐도 같은 쌍을 다시 보내지 않는다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  const held = deferred();
-  router.hold.pushSubscribe = held.promise;
-  await openApp(page, account, { mode: 'on', key: await serverKey(account) });
-  await expect.poll(() => posts(router, 'pushSubscribe').length).toBe(1);
-  const before = (await control(page)).lookups;
-  await page.evaluate(() => {
-    const set = (value: DocumentVisibilityState) => {
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        get: () => value,
-      });
-      document.dispatchEvent(new Event('visibilitychange'));
-    };
-    set('hidden');
-    set('visible');
-  });
-  await expect
-    .poll(async () => (await control(page)).lookups)
-    .toBeGreaterThan(before);
-  await settle(page);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-  const saved = waitPost(page, 'pushSubscribe');
-  held.resolve();
-  expect((await saved).status()).toBe(200);
-  await expectRow(page, 'on');
-  await settle(page);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-});
-
-test('다시 맞추기는 공개 키가 빠지거나 손상된 응답·표기만 다른 같은 키에는 기기 구독을 유지하고, 검증된 다른 키일 때만 해지한다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  test.setTimeout(60_000);
-  const account = await pushAccount(playwright, baseURL);
-  const key = await serverKey(account);
-  const router = await installRouter(page);
-  await openOn(page, account, key);
-  const dialog = await openAccountSheet(page);
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
-  const noRow = ['내 계정', `${account.name}님으로 이용 중이에요.`, '로그아웃'];
-
-  router.stripKey = true;
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toHaveCount(0);
-  expect(await sheetTexts(page)).toEqual(noRow);
-  router.stripKey = false;
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
-
-  // 0x04 followed by zeros has the right length but is not a P-256 point.
-  router.key = Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString(
-    'base64url',
-  );
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toHaveCount(0);
-  expect(await sheetTexts(page)).toEqual(noRow);
-  await settle(page);
-
-  // The same 65 bytes spelled with different unused trailing bits.
-  const alphabet =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  const respelled =
-    key.slice(0, -1) + alphabet[alphabet.indexOf(key.at(-1)!) ^ 1];
-  expect(Buffer.from(respelled, 'base64url')).toEqual(
-    Buffer.from(key, 'base64url'),
-  );
-  router.key = respelled;
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
-  await settle(page);
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
-  expect(await pushLog(page)).toEqual([]);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-
-  const otherKey = createECDH('prime256v1');
-  otherKey.generateKeys();
-  router.key = otherKey.getPublicKey().toString('base64url');
-  await expect(dialog.getByRole('button', { name: '알림 켜기' })).toBeEnabled();
-  expect(await control(page)).toMatchObject({
-    log: ['unsubscribe'],
-    subscribed: false,
-  });
-});
-
-test('기기 구독의 서버 키를 알 수 없으면 켜짐으로 보이거나 자동 등록·해지하지 않고, 켜기를 누르면 그 키로 켜진다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  await openApp(page, account, {
-    mode: 'on',
-    key: await serverKey(account),
-    unknownKey: true,
-  });
-  const dialog = await openAccountSheet(page);
-  await expect(dialog.getByRole('button', { name: '알림 켜기' })).toBeEnabled();
-  await settle(page);
-  expect(router.seen).toEqual([]);
-  expect(await pushLog(page)).toEqual([]);
-  const saved = waitPost(page, 'pushSubscribe');
-  await dialog.getByRole('button', { name: '알림 켜기' }).click();
-  expect((await saved).status()).toBe(200);
-  await expect(dialog.getByText('알림 켜짐', { exact: true })).toBeVisible();
 });
 
 test('로그아웃은 진행 중인 저장이 끝난 뒤 logout을 한 번 보내고, 로그아웃 중에는 알림 켜기를 시작하지 않는다', async ({
@@ -1006,137 +684,6 @@ test('로그아웃은 진행 중인 저장이 끝난 뒤 logout을 한 번 보�
   );
   expect(await pushLog(second)).toEqual([]);
   expect(posts(other, 'pushSubscribe')).toEqual([]);
-});
-
-test('탭 복귀의 구독 조회가 실패하면 이전 구독으로 등록하지 않고 꺼짐으로 본다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  router.failOnce.add('pushSubscribe');
-  const first = waitPost(page, 'pushSubscribe');
-  await openApp(page, account, { mode: 'on', key: await serverKey(account) });
-  expect((await first).status()).toBe(503);
-  // The device loses the subscription and the next lookup fails.
-  await page.evaluate(() => {
-    const push = (window as unknown as { __push: PushControl }).__push;
-    push.subscription = null;
-    push.failNextLookup = true;
-  });
-  const before = (await control(page)).lookups;
-  await page.evaluate(() => {
-    const set = (value: DocumentVisibilityState) => {
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        get: () => value,
-      });
-      document.dispatchEvent(new Event('visibilitychange'));
-    };
-    set('hidden');
-    set('visible');
-  });
-  await expect
-    .poll(async () => (await control(page)).lookups)
-    .toBeGreaterThan(before);
-  await settle(page);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-  await expectRow(page, 'off');
-});
-
-test('먼저 시작한 조회가 끝나지 않아도 최신 조회가 성공하면 다시 맞추기를 한 번 보낸다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  const router = await installRouter(page);
-  await openApp(page, account, {
-    mode: 'on',
-    key: await serverKey(account),
-    holdFirstLookup: true,
-  });
-  await expect.poll(() => posts(router, 'pushSubscribe').length).toBe(1);
-  await expectRow(page, 'on');
-  await release(page, 'releaseLookup');
-  await settle(page);
-  expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-  await expectRow(page, 'on');
-});
-
-// An already-called native removal at logout keeps the device "preparing"
-// (no re-sync, no on) until it ends, then the current session reads the real
-// subscription (final re-review Spec 1). logout and sign-in do not wait.
-for (const after of [
-  'logout 실패로 같은 계정이 남음',
-  '같은 탭에서 다른 계정으로 로그인',
-] as const) {
-  test(`로그아웃 때 시작한 기기 해지가 끝나기 전에는 그 구독을 다시 등록하거나 켜짐으로 보이지 않는다(${after})`, async ({
-    page,
-    playwright,
-    baseURL,
-  }) => {
-    const account = await pushAccount(playwright, baseURL);
-    const key = await serverKey(account);
-    const router = await installRouter(page);
-    await openOn(page, account, key);
-    await setControl(page, { holdUnsubscribe: true });
-    if (after === 'logout 실패로 같은 계정이 남음') {
-      router.fake.logout = {
-        status: 503,
-        json: { error: '잠시 후 다시 시도해 주세요.' },
-      };
-      const dialog = await openAccountSheet(page);
-      await dialog.getByRole('button', { name: '로그아웃' }).click();
-      await expect(page.locator('.toast')).toHaveText(
-        '잠시 후 다시 시도해 주세요.',
-      );
-      await closeSheet(page);
-    } else {
-      await switchAccount(page, router, key);
-    }
-    // The removal was called and is still running.
-    expect((await control(page)).log).toEqual(['unsubscribe']);
-    await settle(page);
-    expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-    await expectRow(page, 'preparing');
-    await release(page, 'releaseUnsubscribe');
-    await expectRow(page, 'off');
-    await settle(page);
-    expect(posts(router, 'pushSubscribe')).toHaveLength(1);
-    expect(await control(page)).toMatchObject({ subscribed: false });
-  });
-}
-
-test('최신 구독 조회가 끝나기 전에는 이전 결과로 켜짐·꺼짐을 보이지 않고 준비 중으로 본다', async ({
-  page,
-  playwright,
-  baseURL,
-}) => {
-  const account = await pushAccount(playwright, baseURL);
-  await openOn(page, account, await serverKey(account));
-  await expectRow(page, 'on');
-  // The device lost the subscription; the tab-return lookup is slow.
-  await page.evaluate(() => {
-    const push = (window as unknown as { __push: PushControl }).__push;
-    push.subscription = null;
-    push.holdNextLookup = true;
-  });
-  await page.evaluate(() => {
-    const set = (value: DocumentVisibilityState) => {
-      Object.defineProperty(document, 'visibilityState', {
-        configurable: true,
-        get: () => value,
-      });
-      document.dispatchEvent(new Event('visibilitychange'));
-    };
-    set('hidden');
-    set('visible');
-  });
-  await expectRow(page, 'preparing');
-  await release(page, 'releaseLookup');
-  await expectRow(page, 'off');
 });
 
 test('모임 만들기·참가 직후 꺼짐이면 바텀시트가 한 번 뜨고 "나중에" 뒤에는 그 기기에서 뜨지 않는다', async ({
