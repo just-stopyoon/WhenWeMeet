@@ -117,7 +117,8 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 
 - `app/page.tsx`: 화면 조합·입력 초안·명시적 액션 호출·성공 후 이동·오류/토스트·시트 포커스
 - `components/meeting/`: 홈·로그인·생성·참가 화면, 모임 단계별 화면과 공통 표시 요소. `meeting-sheets.tsx`는 공통 dialog와 일곱 종류의 시트 내용(성공 직후 알림 바텀시트, "내 계정"의 "알림" 줄 포함)을 담당
-- `hooks/use-meeting-sync.ts`: 초기 조회·4초 폴링·서버의 사용자/모임 상태·알림 공개 키·저장 중 상태와 `pending`/`generation` 동시성 제어. 첫 URL의 `?join=`·`?room=` 진입 값을 한 번 읽어 보관
+- `hooks/use-meeting-sync.ts`: 초기 조회·4초 폴링·서버의 사용자/모임 상태·알림 공개 키·저장 중 상태와 `pending`/`generation` 동시성 제어. 첫 URL의 `?join=`·`?room=` 진입 값을 한 번 읽고, 첫 URL의 모임 링크 보관과 소비(판정·URL 정리), 계정 세션 전환(로그인·회원가입·로그아웃, 세션 세대)을 맡음
+- `lib/room-entry.ts`: 모임 링크의 순수 판정. 첫 URL 해석(초대 링크 우선, 빈 `join`도 모임 링크를 버림), 열 수 있는 모임의 형태 검사, 형태·구성원·만료로 열지 판정. 브라우저 전역 객체를 쓰지 않고, 보관·URL 정리·화면 이동은 부르는 쪽이 함
 - `hooks/use-push-notifications.ts`: `lib/push-registration.ts`를 화면에 잇는 껍질. 매 commit마다 계정·공개 키를 넘기고(계정이 같아도 알림 권한이 바뀌었으면 다시 판정) 상태를 render하며, 브라우저 기기 adapter(`browserPushDevice()`)와 조용한 다시 맞추기 요청(`meetingApi`)을 조립해 넣음
 - `lib/push-registration.ts`: 이 기기의 알림 등록 규칙. 상태 판정(확인 전·키 없음·미지원·거절·준비 중·켜짐·꺼짐), 켜기·끄기, 로그아웃(기기 구독 해지를 시작하고 기다리지 않고 logout 요청), 계정·세션이 바뀔 때마다 세대·endpoint 쌍당 한 번의 다시 맞추기(실패한 쌍은 다음 탭 복귀 때 구독 조회가 성공한 뒤에만 같은 쌍으로 다시 보냄. 같은 세대에서 endpoint가 A→B로 바뀌는 사이 늦게 성공한 A가 B의 등록 표시를 덮으면 B를 한 번 더 보내는데, 리팩터링 전 hook에도 있던 동작이라 그대로 둠). 기기·서버 작업의 결과는 그 작업을 시작한 계정 세대가 지금도 현재일 때만 반영. 전역 `window`·`document`·`navigator` 접근은 `browserPushDevice()` 안에만 두고, module은 그 adapter가 돌려준 등록·구독 객체의 `pushManager.getSubscription()`·`subscribe()`·`unsubscribe()`를 직접 부름
 - `public/sw.js`: service worker. `push`(알림 표시)와 `notificationclick`(열린 창 이동 또는 새 창)만 처리
@@ -180,12 +181,14 @@ npm run test:e2e
 | `npm run lint`       | `oxlint app api components hooks lib`: 앱·게이트웨이·화면·훅·공통 로직 |
 | `npm run lint:tests` | `oxlint tests`: 테스트 코드                                            |
 | `npm run lint:all`   | `oxlint .`: 위 범위와 스크립트·설정 파일을 포함한 저장소 전체          |
-| `npm test`           | Node 내장 러너의 단위 테스트 356개                                     |
+| `npm test`           | Node 내장 러너의 단위 테스트 379개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
 | `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
 
 `npm test`는 TypeScript로 `tests/*.test.ts`를 임시 폴더에 CommonJS로 컴파일하고, 저장소 `node_modules`를 `NODE_PATH`에 더해 실행한 뒤 정리합니다. Playwright는 `tests/api/`, `tests/e2e/`의 `.spec.ts`만 실행합니다. `test:e2e`의 `meeting.spec.ts`, `sheet-focus.spec.ts`, `meeting-actions.spec.ts`, `meeting-entry.spec.ts`는 실제 API/D1로 사용자 흐름·요청 payload·저장·바텀시트 포커스를 검사합니다. `timing.spec.ts`, `sheet-focus-mocked.spec.ts`, `meeting-actions-mocked.spec.ts`, `meeting-sync.spec.ts`, `meeting-schedule-sync.spec.ts`는 명시적인 모의 응답으로 한국 자정·복귀 이벤트·지연 GET 방어·강제 상태 변경·저장 실패 후 입력과 포커스·초기 조회와 폴링 주기·저장 중 중복 요청 억제·일정 초안 유지를 검증하며 D1 저장 검증을 대신하지 않습니다. `tests/meeting-contract.types.ts`의 요청·응답 계약 검사는 `npm run typecheck`에서 수행합니다.
+
+모임 링크의 형태·구성원·만료 판정은 `tests/room-entry.test.ts`(node)에 있습니다. 진입 흐름(로그인 전 보관, 로그인 실패 뒤 유지, 한 번만 소비, 초대 링크 우선)은 `tests/e2e/room-entry.spec.ts`(실제 API/D1와 모의 응답)에, 로그아웃 중복 방지는 `meeting-sync.spec.ts`에 있습니다.
 
 `initial-connection-mocked.spec.ts`는 초기 네트워크·HTTP·JSON 오류, 30초 제한, 취소를 무시한 지연 응답, 중복 재시도와 로그인/회원가입 후 초대 보존을 모의 응답으로 검사합니다. `initial-connection.spec.ts`는 첫 조회 실패만 주입한 뒤 실제 로컬 Workers/D1로 기존 세션·로그인·회원가입 및 참가 저장을 검사하며, 참가 실패 시 코드·URL 유지와 성공 후 새로고침도 확인합니다. 두 화면 크기의 오류·재시도·초대 코드 보존 캡처는 `outputs/verification/initial-connection-retry/`와 Playwright 첨부 자료에 저장합니다.
 
