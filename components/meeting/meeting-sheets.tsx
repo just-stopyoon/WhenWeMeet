@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import { ChevronRight, Copy, Link2, LogOut, Users, X } from 'lucide-react';
 import { labelDate, memberLabel, type Room } from '../../lib/meeting';
-import type { PushState } from '../../hooks/use-push-notifications';
+import type { PushState } from '../../lib/push-registration';
 import type { OpenSheet, Sheet, View } from './types';
 import { Avatar } from './ui';
 
