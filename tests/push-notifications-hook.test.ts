@@ -144,15 +144,42 @@ function mount() {
   return { seen, unmount: () => root.unmount() };
 }
 
-// Bounded wait; the assertion after it reports what was really seen.
-async function until(done: () => boolean) {
+// Bounded waits. `settle` waits for a result and returns, so the assertion
+// after it reports the product's values; `need` waits for a precondition and
+// fails with the condition and what was seen, so a slow setup cannot pass.
+async function settle(done: () => boolean) {
   for (let waited = 0; waited < 2000 && !done(); waited += 5)
     await new Promise((resolve) => setTimeout(resolve, 5));
+  return done();
+}
+async function need(
+  condition: string,
+  done: () => boolean,
+  seen: () => object,
+) {
+  if (!(await settle(done)))
+    assert.fail(`전제 미충족: ${condition}, 관측 ${JSON.stringify(seen())}`);
 }
 async function rerender(seen: { commits: number; rerender: () => void }) {
   const before = seen.commits;
   seen.rerender();
-  await until(() => seen.commits > before);
+  await need(
+    `commit ${before + 1}회 이상`,
+    () => seen.commits > before,
+    () => ({ commits: seen.commits }),
+  );
+}
+function observe(
+  seen: { state: string; commits: number },
+  requests: { sent: unknown[] },
+) {
+  return () => ({
+    state: seen.state,
+    commits: seen.commits,
+    requests: requests.sent.length,
+    lookups: browser.lookups,
+    keyChecks: browser.keyChecks,
+  });
 }
 function returnToTab() {
   for (const listener of browser.onVisible) listener();
@@ -168,28 +195,34 @@ void test('같은 계정으로 다시 render할 때 거절에서 허용으로 �
   reset('denied', true);
   const requests = fakeRequests(() => Promise.resolve({}));
   const app = mount();
+  const observed = observe(app.seen, requests);
   try {
     // Two lookups (mount and account) and three key checks (server key and
     // the subscription's key in each lookup) end with the state denied.
-    await until(
+    await need(
+      '조회 2회·키 검증 완료 3회·denied',
       () =>
         browser.lookups === 2 &&
         browser.keyChecks === 3 &&
         app.seen.state === 'denied',
+      observed,
     );
     await rerender(app.seen);
     await rerender(app.seen);
+    // Every key check is done before the permission changes, so only the
+    // same-account commits below can wake the re-sync.
     assert.deepEqual(
       {
         state: app.seen.state,
         requests: requests.sent.length,
         lookups: browser.lookups,
+        keyChecks: browser.keyChecks,
       },
-      { state: 'denied', requests: 0, lookups: 2 },
+      { state: 'denied', requests: 0, lookups: 2, keyChecks: 3 },
     );
     browser.permission = 'granted';
     for (let i = 0; i < 4; i += 1) await rerender(app.seen);
-    await until(() => app.seen.state === 'on');
+    await settle(() => app.seen.state === 'on');
     assert.deepEqual(
       {
         state: app.seen.state,
@@ -199,7 +232,11 @@ void test('같은 계정으로 다시 render할 때 거절에서 허용으로 �
       { state: 'on', requests: 1, lookups: 2 },
     );
     returnToTab();
-    await until(() => browser.lookups === 3);
+    await need(
+      '탭 복귀 조회 3회·키 검증 완료 4회',
+      () => browser.lookups === 3 && browser.keyChecks === 4,
+      observed,
+    );
     await rerender(app.seen);
     assert.deepEqual(
       {
@@ -231,18 +268,25 @@ void test('탭 복귀로 처음 찾은 구독의 다시 맞추기가 거절되�
           : new Promise((resolve) => setTimeout(resolve, delay)).then(refuse),
     );
     const app = mount();
+    const observed = () => ({
+      delay,
+      refused,
+      ...observe(app.seen, requests)(),
+    });
     try {
-      await until(
+      await need(
+        '조회 2회·키 검증 완료 1회·off',
         () =>
           browser.lookups === 2 &&
           browser.keyChecks === 1 &&
           app.seen.state === 'off',
+        observed,
       );
       browser.subscription = subscription;
       returnToTab();
-      await until(() => refused === 1);
+      await need('첫 다시 맞추기 거절 1회', () => refused === 1, observed);
       for (let i = 0; i < 3; i += 1) await rerender(app.seen);
-      await until(() => browser.keyChecks === 2);
+      await need('키 검증 완료 2회', () => browser.keyChecks === 2, observed);
       assert.deepEqual(
         {
           delay,
@@ -253,7 +297,7 @@ void test('탭 복귀로 처음 찾은 구독의 다시 맞추기가 거절되�
         { delay, state: 'off', requests: 1, lookups: 3 },
       );
       returnToTab();
-      await until(() => app.seen.state === 'on');
+      await settle(() => app.seen.state === 'on');
       assert.deepEqual(
         {
           delay,
