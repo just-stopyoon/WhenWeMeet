@@ -288,6 +288,13 @@ const keptRoom = {
 };
 const keptList = { user: 'entry-user', nickname: '진입', rooms: [keptRoom] };
 
+// The 4-second poll would answer signed out (the GET mock) between the steps;
+// a paused clock keeps it from running before the first goto.
+async function pauseClock(page: Page) {
+  await page.clock.install({ time: new Date('2026-12-04T02:59:59.000Z') });
+  await page.clock.pauseAt(new Date('2026-12-04T03:00:00.000Z'));
+}
+
 async function signIn(page: Page) {
   await page.getByLabel('아이디', { exact: true }).fill('entry-user');
   await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
@@ -298,6 +305,7 @@ test('로그인 전 /?room= 진입은 로그인 실패 뒤에도 보관했다가
   page,
 }) => {
   const posts: unknown[] = [];
+  await pauseClock(page);
   await page.route('**/api/meeting', async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { user: '', rooms: [] } });
@@ -326,7 +334,7 @@ test('로그인 전 /?room= 진입은 로그인 실패 뒤에도 보관했다가
   ).toHaveValue('0123');
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page.locator('header b')).toHaveText(keptRoom.title);
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL('/');
   expect(posts).toEqual(['login', 'login']);
 });
 
@@ -334,6 +342,7 @@ test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로�
   page,
 }) => {
   const posts: unknown[] = [];
+  await pauseClock(page);
   await page.route('**/api/meeting', async (route) => {
     if (route.request().method() === 'GET') {
       await route.fulfill({ json: { user: '', rooms: [] } });
@@ -358,6 +367,6 @@ test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로�
   await expect(page.getByRole('heading', { level: 1 })).toContainText('진입님');
   await expect(page.locator('.toast')).toHaveCount(0);
   await expect(page.locator('header b')).not.toHaveText(keptRoom.title);
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL('/');
   expect(posts).toEqual(['login', 'logout', 'login']);
 });
