@@ -27,7 +27,7 @@ import {
   linkUrlError,
   regionVoteError,
 } from '../lib/room-rules';
-import { decideEntry } from '../lib/room-entry';
+import type { RoomEntryDecision } from '../lib/room-entry';
 import { useKoreanToday } from '../hooks/use-korean-today';
 import { useMeetingSync } from '../hooks/use-meeting-sync';
 import { usePushNotifications } from '../hooks/use-push-notifications';
@@ -96,11 +96,8 @@ export default function Home() {
   const [category, setCategory] = useState<'food' | 'cafe'>('food'),
     [linkName, setLinkName] = useState('');
   const [editingSchedule, setEditingSchedule] = useState(false);
-  // Bumped on every sign-in and sign-out (push registrations belong to one).
-  const [session, setSession] = useState(0);
   // The room whose create/join just succeeded, until the push sheet decides.
   const [pushPromptRoom, setPushPromptRoom] = useState('');
-  const loggingOut = useRef(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const sheetInputRef = useRef<HTMLInputElement>(null);
   const appRef = useRef<HTMLDivElement>(null);
@@ -109,24 +106,39 @@ export default function Home() {
     trigger: HTMLButtonElement | undefined;
     context: string;
   } | null>(null);
-  // The first URL's /?room= entry (S3). It waits here until the first load
-  // or a sign-in returns a signed-in list.
-  const roomEntry = useRef<string | null>(null);
-  const consumeEntryRef = useRef<(snapshot: MeetingSnapshot) => boolean>(
-    () => false,
-  );
+  // Setters only, so the initial callback and clicks share it; day is the
+  // date the caller decided with (the selected date and month follow it).
+  const openRoomAt = useCallback((r: Room, as: string, day: string) => {
+    setEditingSchedule(false);
+    setActive(r.id);
+    setSelected(r.responses[as] || []);
+    setRegionDraft(
+      reconcileRegionVoteDraft({ context: '', choices: [] }, r, as),
+    );
+    setExpandedDateContext('');
+    setChosen(r.start < day ? day : r.start);
+    setMonth((r.start < day ? day : r.start).slice(0, 7));
+    setError('');
+    changeView('room');
+  }, []);
   const onInitialLoad = useCallback(
     (
       snapshot: MeetingSnapshot,
       invite: string | null,
-      entry: string | null,
+      entry: RoomEntryDecision | null,
+      day: string,
     ) => {
       if (invite) setCode(invite.toUpperCase());
-      roomEntry.current = entry;
       changeView(snapshot.user ? (invite ? 'join' : 'home') : 'login');
-      if (snapshot.user) consumeEntryRef.current(snapshot);
+      if (!entry) return;
+      if ('open' in entry) openRoomAt(entry.open, snapshot.user, day);
+      else {
+        setError('');
+        changeView('home');
+        setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
+      }
     },
-    [],
+    [openRoomAt],
   );
   const onRefresh = useCallback(
     (snapshot: MeetingSnapshot) => {
@@ -157,10 +169,11 @@ export default function Home() {
     pushPublicKey,
     busy,
     send,
-    sendAfterSave,
-    replaceSession,
-    clearSession,
+    signIn,
+    signOut,
+    session,
   } = useMeetingSync({
+    today,
     onInitialLoad,
     onRefresh,
     onPollError,
@@ -310,53 +323,29 @@ export default function Home() {
   const expired = (r: Room) => isEnded(r, today);
   const notify = (s: string) => setToast(s);
   function openRoom(r: Room, as = user) {
-    setEditingSchedule(false);
-    setActive(r.id);
-    setSelected(r.responses[as] || []);
-    setRegionDraft(
-      reconcileRegionVoteDraft({ context: '', choices: [] }, r, as),
-    );
-    setExpandedDateContext('');
-    setChosen(r.start < today ? today : r.start);
-    setMonth((r.start < today ? today : r.start).slice(0, 7));
-    setView('room');
+    openRoomAt(r, as, today);
   }
-  // Opens the kept entry with a signed-in list: only my own room that the
-  // screen's closed/expired check allows; otherwise home and the existing
-  // toast. Returns false when no entry is kept.
-  function consumeEntry(snapshot: MeetingSnapshot) {
-    const id = roomEntry.current;
-    if (id === null || !snapshot.user) return false;
-    const entry = decideEntry(snapshot, id, today);
-    roomEntry.current = null;
-    window.history.replaceState(null, '', '/');
-    if ('open' in entry) openRoom(entry.open, snapshot.user);
-    else {
-      setView('home');
-      setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
-    }
-    return true;
-  }
-  useEffect(() => {
-    consumeEntryRef.current = consumeEntry;
-  });
   useEffect(() => {
     // Registration never asks for notification permission.
     if ('serviceWorker' in navigator)
       navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, []);
   async function login() {
-    const data = await send(
+    const result = await signIn(
       signup
         ? { type: 'signup', name: accountId.trim(), nickname: nick.trim(), pin }
         : { type: 'login', name: accountId.trim(), pin },
     );
-    if (!data) return;
-    replaceSession(data);
-    setSession((value) => value + 1);
+    if (!result) return;
     setPin('');
-    // A kept entry decides; without one the existing rule stands.
-    if (!consumeEntry(data)) setView(code ? 'join' : 'home');
+    // A kept 모임 링크 decides; without one the existing rule stands.
+    const { entry } = result;
+    if (!entry) setView(code ? 'join' : 'home');
+    else if ('open' in entry) openRoomAt(entry.open, result.user, today);
+    else {
+      setView('home');
+      setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
+    }
   }
   async function create() {
     const data = await send({
@@ -523,17 +512,7 @@ export default function Home() {
     setView('home');
   }
   async function logout() {
-    if (loggingOut.current) return;
-    loggingOut.current = true;
-    try {
-      // A save already running finishes first; logout is sent exactly once.
-      const done = await push.logout(() => sendAfterSave({ type: 'logout' }));
-      if (!done) return;
-    } finally {
-      loggingOut.current = false;
-    }
-    setSession((value) => value + 1);
-    clearSession();
+    if (!(await signOut(push.logout))) return;
     setView('login');
     setSheet(null);
   }

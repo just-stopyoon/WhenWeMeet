@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { meetingApi } from '../lib/meeting-api';
-import { readEntry } from '../lib/room-entry';
+import {
+  decideEntry,
+  readEntry,
+  type RoomEntryDecision,
+} from '../lib/room-entry';
 import type { Room } from '../lib/meeting';
 import type {
   MeetingRequest,
@@ -11,12 +15,15 @@ import type {
 // Keep callbacks stable so input renders do not restart the initial request
 // or polling timer. onRefresh may change with the current view and room.
 type MeetingSyncOptions = {
-  // roomEntry is the first URL's ?room= value; null whenever an invite is
-  // present (the invite wins).
+  // The Korean date of the current render (useKoreanToday).
+  today: string;
+  // entry decides the first URL's kept 모임 링크 against a signed-in list
+  // (null when none is kept or signed out); today is the date it used.
   onInitialLoad: (
     snapshot: MeetingSnapshot,
     inviteCode: string | null,
-    roomEntry: string | null,
+    entry: RoomEntryDecision | null,
+    today: string,
   ) => void;
   onRefresh: (snapshot: MeetingSnapshot) => void;
   onPollError: (message: string) => void;
@@ -42,7 +49,11 @@ type InitialLifecycle = {
   request: InitialRequest | null;
 };
 
+type SignInRequest = Extract<MeetingRequest, { type: 'login' | 'signup' }>;
+type Logout = <T>(sendLogout: () => Promise<T>) => Promise<T>;
+
 export function useMeetingSync({
+  today,
   onInitialLoad,
   onRefresh,
   onPollError,
@@ -64,6 +75,14 @@ export function useMeetingSync({
   // Resolved when the running save ends (sendAfterSave waits on them).
   const saveWaiters = useRef<(() => void)[]>([]);
   const generation = useRef(0);
+  // Bumped on every sign-in and sign-out (push registrations belong to one).
+  const [session, setSession] = useState(0);
+  const loggingOut = useRef(false);
+  // The initial load decides with the last commit's date.
+  const latestToday = useRef(today);
+  useEffect(() => {
+    latestToday.current = today;
+  });
   const initial = useRef<InitialLifecycle>({
     mounted: false,
     ready: false,
@@ -88,6 +107,16 @@ export function useMeetingSync({
     setPushPublicKey(undefined);
     setUser('');
     setNickname('');
+  }, []);
+
+  // The kept 모임 링크 is used once: decided, dropped, and the URL cleaned.
+  const takeEntry = useCallback((snapshot: MeetingSnapshot, day: string) => {
+    const lifecycle = initial.current;
+    if (lifecycle.room === null) return null;
+    const entry = decideEntry(snapshot, lifecycle.room, day);
+    lifecycle.room = null;
+    window.history.replaceState(null, '', '/');
+    return entry;
   }, []);
 
   const refresh = useCallback(async () => {
@@ -142,7 +171,9 @@ export function useMeetingSync({
             throw new Error('Invalid initial snapshot');
           finish();
           replaceSession(snapshot);
-          onInitialLoad(snapshot, lifecycle.invite ?? null, lifecycle.room);
+          const day = latestToday.current;
+          const entry = snapshot.user ? takeEntry(snapshot, day) : null;
+          onInitialLoad(snapshot, lifecycle.invite ?? null, entry, day);
           lifecycle.ready = true;
           setInitialLoad({ status: 'ready' });
         })
@@ -155,7 +186,7 @@ export function useMeetingSync({
           });
         });
     },
-    [onInitialLoad, replaceSession],
+    [onInitialLoad, replaceSession, takeEntry],
   );
 
   const retryInitialLoad = useCallback(() => loadInitial(true), [loadInitial]);
@@ -230,6 +261,36 @@ export function useMeetingSync({
     return send(payload);
   }
 
+  // Login or signup. null: the request failed and nothing changed. entry:
+  // the kept 모임 링크 decided with this render's date (null when none).
+  async function signIn(request: SignInRequest) {
+    const data = await send(request);
+    if (!data) return null;
+    replaceSession(data);
+    setSession((value) => value + 1);
+    return {
+      user: data.user,
+      entry: data.user ? takeEntry(data, today) : null,
+    };
+  }
+
+  // logout is the push seam: it starts removing this device's registration
+  // and sends the logout at once. false: already running, or it failed.
+  async function signOut(logout: Logout) {
+    if (loggingOut.current) return false;
+    loggingOut.current = true;
+    try {
+      // A save already running finishes first; logout is sent exactly once.
+      const done = await logout(() => sendAfterSave({ type: 'logout' }));
+      if (!done) return false;
+    } finally {
+      loggingOut.current = false;
+    }
+    setSession((value) => value + 1);
+    clearSession();
+    return true;
+  }
+
   return {
     ready,
     initialLoad,
@@ -240,8 +301,8 @@ export function useMeetingSync({
     pushPublicKey,
     busy,
     send,
-    sendAfterSave,
-    replaceSession,
-    clearSession,
+    signIn,
+    signOut,
+    session,
   };
 }
