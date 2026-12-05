@@ -360,3 +360,51 @@ test('인증된 초대 진입은 초기 GET 시작 시 캡처한 코드를 응�
   expect(held).toHaveLength(1);
   expect(posts).toEqual([]);
 });
+
+test('로그아웃 버튼을 같은 틱에 두 번 눌러도 logout을 한 번만 보낸다', async ({
+  page,
+}) => {
+  const room = roomSnapshot();
+  const posts: unknown[] = [];
+  // The release exists before the route can hold anything.
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let arrived = () => {};
+  const held = new Promise<void>((resolve) => (arrived = resolve));
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user, rooms: [room] } });
+      return;
+    }
+    posts.push(route.request().postDataJSON());
+    if (posts.length === 1) {
+      arrived();
+      await released;
+    }
+    await route.fulfill({ json: {} }).catch(() => {});
+  });
+  try {
+    await page.goto('/');
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: '내 계정', exact: true })
+      .getByRole('button', { name: '로그아웃', exact: true })
+      .evaluate((button: HTMLElement) => {
+        button.click();
+        button.click();
+      });
+    await held;
+    expect(posts).toEqual([{ type: 'logout' }]);
+    release();
+    await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+    await page.clock.runFor(8000);
+    await expect(page.locator('.app-shell')).toHaveAttribute(
+      'aria-busy',
+      'false',
+    );
+    expect(posts).toEqual([{ type: 'logout' }]);
+  } finally {
+    release();
+  }
+});

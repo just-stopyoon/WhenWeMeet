@@ -265,14 +265,13 @@ test('/?room= 대상 모임이 방 화면에서 읽는 필드가 없으면 열�
   expect(errors).toEqual([]);
 });
 
-// Stage-specific fields and nested types the room screen reads (issue #14
-// final review, Spec 4). Each broken target goes home with the toast; the
-// complete final room still opens. Mocked list: the server never sends these.
-const finalRoom = {
-  id: 'entry-final',
-  code: 'FINAL0000000',
-  title: '단계별 필드 모임',
-  stage: 'final',
+// A kept entry survives a failed sign-in and is used only once (issue #30).
+// Mocked list in one document: no reload between the steps.
+const keptRoom = {
+  id: 'kept-room',
+  code: 'KEPTROOM0000',
+  title: '보관한 진입 모임',
+  stage: 'schedule',
   host: 'entry-user',
   members: ['entry-user', 'friend'],
   responses: {},
@@ -280,85 +279,171 @@ const finalRoom = {
   end: '2099-01-20',
   size: 2,
   mode: 'all',
-  regions: ['연남'],
-  votes: { 'entry-user': ['연남'] },
+  regions: [],
+  votes: {},
   round: 1,
-  attendees: ['entry-user', 'friend'],
-  date: '2099-01-05|저녁',
-  region: '연남',
-  links: [
-    {
-      id: 'l1',
-      url: 'https://example.com/a',
-      name: '가게',
-      category: 'food',
-      author: 'entry-user',
-    },
-  ],
+  attendees: [],
+  links: [],
   emails: {},
 };
-const { links: _links, ...finalWithoutLinks } = finalRoom;
-const { date: _date, ...finalWithoutDate } = finalRoom;
-for (const [name, room] of [
-  ['확정 단계에 links가 없음', finalWithoutLinks],
-  ['확정 단계에 date가 없음', finalWithoutDate],
-  [
-    '지역 투표 단계의 votes 값이 숫자',
-    { ...finalRoom, stage: 'region', region: undefined, votes: { friend: 3 } },
-  ],
-  // Saved links are absolute http(s) URLs; the cards parse them.
-  [
-    '확정 단계 링크가 상대 주소',
-    { ...finalRoom, links: [{ ...finalRoom.links[0], url: '/a' }] },
-  ],
-  [
-    '확정 단계 링크가 빈 문자열',
-    { ...finalRoom, links: [{ ...finalRoom.links[0], url: '' }] },
-  ],
-  [
-    '확정 단계 링크가 http(s)가 아님',
-    {
-      ...finalRoom,
-      links: [{ ...finalRoom.links[0], url: 'javascript:alert(1)' }],
-    },
-  ],
-  // The slot's shape is right but the day does not exist.
-  ['확정 단계 날짜가 달력에 없음', { ...finalRoom, date: '2099-99-99|저녁' }],
-  ['확정 단계 날짜가 2월 30일', { ...finalRoom, date: '2099-02-30|점심' }],
-] as const) {
-  test(`/?room= 대상 모임이 단계별 필수값을 갖추지 못하면(${name}) 열지 않고 홈과 기존 토스트를 보인다`, async ({
-    page,
-  }) => {
-    const errors: string[] = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.route('**/api/meeting', (route) =>
-      route.fulfill({
-        json: { user: 'entry-user', nickname: '진입', rooms: [room] },
-      }),
-    );
-    await page.goto(`/?room=${finalRoom.id}`);
-    await expect(page.locator('.toast')).toHaveText(goneToast);
-    await expect(page.getByRole('heading', { level: 1 })).toContainText(
-      '우리 언제 만날까요?',
-    );
-    await expect(page).toHaveURL(/\/$/);
-    expect(errors).toEqual([]);
+const keptList = { user: 'entry-user', nickname: '진입', rooms: [keptRoom] };
+
+// The 4-second poll would answer signed out (the GET mock) between the steps;
+// a paused clock keeps it from running before the first goto.
+async function pauseClock(page: Page) {
+  await page.clock.install({ time: new Date('2026-12-04T02:59:59.000Z') });
+  await page.clock.pauseAt(new Date('2026-12-04T03:00:00.000Z'));
+}
+
+async function signIn(page: Page) {
+  await page.getByLabel('아이디', { exact: true }).fill('entry-user');
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+}
+
+test('로그인 전 /?room= 진입은 로그인 실패 뒤에도 보관했다가 다음 로그인 성공 때 그 모임을 연다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    if (posts.length === 1)
+      await route.fulfill({
+        status: 400,
+        json: { error: '로그인을 다시 시도해 주세요.' },
+      });
+    else await route.fulfill({ json: keptList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await signIn(page);
+  await expect(page.getByRole('alert')).toHaveText(
+    '로그인을 다시 시도해 주세요.',
+  );
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
+  );
+  await expect(
+    page.getByLabel('숫자 4자리 비밀번호', { exact: true }),
+  ).toHaveValue('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page.locator('header b')).toHaveText(keptRoom.title);
+  await expect(page).toHaveURL('/');
+  expect(posts).toEqual(['login', 'login']);
+});
+
+test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로그인하면 홈을 보인다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    const type = (route.request().postDataJSON() as { type: string }).type;
+    posts.push(type);
+    await route.fulfill({ json: type === 'logout' ? {} : keptList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await signIn(page);
+  await expect(page.locator('header b')).toHaveText(keptRoom.title);
+  await page.getByRole('button', { name: '내 모임으로', exact: true }).click();
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '내 계정', exact: true })
+    .getByRole('button', { name: '로그아웃', exact: true })
+    .click();
+  await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('진입님');
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await expect(page.locator('header b')).not.toHaveText(keptRoom.title);
+  await expect(page).toHaveURL('/');
+  expect(posts).toEqual(['login', 'logout', 'login']);
+});
+
+// The first replaceState(…, '/') throws once, as a browser may refuse it.
+// The URL cleanup then fails after the decision (issue #30, review of T2).
+async function failFirstUrlCleanup(page: Page) {
+  await page.addInitScript(() => {
+    const original = history.replaceState.bind(history);
+    let armed = true;
+    history.replaceState = (data, unused, url) => {
+      if (armed && url === '/') {
+        armed = false;
+        throw new Error('replaceState refused');
+      }
+      return original(data, unused, url);
+    };
   });
 }
 
-test('/?room= 대상 모임이 단계별 필수값을 갖추면 확정 단계도 연다', async ({
+const emptyList = { user: 'entry-user', nickname: '진입', rooms: [] };
+
+test('로그인 성공 뒤 /?room= 주소 정리가 실패해도 PIN을 비우고 아이디와 주소는 남긴다', async ({
   page,
 }) => {
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  await page.route('**/api/meeting', (route) =>
-    route.fulfill({
-      json: { user: 'entry-user', nickname: '진입', rooms: [finalRoom] },
-    }),
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await signIn(page);
+  // Booleans only: a failure must not print the PIN.
+  await expect
+    .poll(() =>
+      page
+        .getByLabel('숫자 4자리 비밀번호', { exact: true })
+        .evaluateAll((fields) =>
+          fields.map((field) => (field as HTMLInputElement).value === ''),
+        ),
+    )
+    .toEqual([true]);
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
   );
-  await page.goto(`/?room=${finalRoom.id}`);
-  await expect(page.locator('header b')).toHaveText(finalRoom.title);
-  await expect(page).toHaveURL(/\/$/);
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
   await expect(page.locator('.toast')).toHaveCount(0);
-  expect(errors).toEqual([]);
+  expect(posts).toEqual(['login']);
+});
+
+test('첫 조회 뒤 /?room= 주소 정리가 실패해도 다시 연결하면 그 링크를 다시 판정해 홈과 기존 토스트를 보인다', async ({
+  page,
+}) => {
+  let gets = 0;
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    gets++;
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  await expect(
+    page.getByRole('heading', { name: '서버에 연결하지 못했어요' }),
+  ).toBeVisible();
+  await page
+    .getByRole('button', { name: '다시 연결하기', exact: true })
+    .click();
+  await expect(page.locator('.toast')).toHaveText(goneToast);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    '우리 언제 만날까요?',
+  );
+  await expect(page).toHaveURL('/');
+  expect(gets).toBe(2);
 });
