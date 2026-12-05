@@ -124,7 +124,10 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 - `public/sw.js`: service worker. `push`(알림 표시)와 `notificationclick`(열린 창 이동 또는 새 창)만 처리
 - `components/meeting/connection-view.tsx`: 초기 연결 로딩·오류·수동 재시도 화면
 - `lib/meeting-api.ts`: 공통 계약을 사용하는 GET/POST·JSON 파싱·HTTP 오류 변환
-- `app/api/meeting/route.ts`: 인증·세션·D1 저장·동시 업데이트 처리. 다른 출처 POST는 거절하기 전에 `lib/discard-body.ts`로 본문을 64KiB·1초 상한 안에서 읽어 버림
+- `app/api/meeting/route.ts`: HTTP 처리. 출처·요청 크기 검사, 세션 쿠키, `no-store` 응답, 오류 문구 변환, 액션 분기와 D1 바인딩 `DB` 연결. 생성 입력 검사·초대 코드 생성과 `lib/room-save.ts` 호출도 여기서 함. 다른 출처 POST는 거절하기 전에 `lib/discard-body.ts`로 본문을 64KiB·1초 상한 안에서 읽어 버림
+- `lib/account-store.ts`: 가입·로그인·로그아웃·세션 사용자 조회와 시도 제한(IP·아이디·행동). PIN의 PBKDF2 해시와 세션 토큰 SHA-256 해시는 이 파일에서만 함
+- `lib/room-store.ts`: 테이블 준비와 만료 정리(`initialize`), 모임 목록·구성원 닉네임, 모임 생성 INSERT, `lib/room-save.ts`가 쓰는 행 읽기와 버전 조건부 UPDATE
+- `lib/sql.ts`: 두 module과 `lib/push-store.ts`·`lib/push-dispatch.ts`가 D1 대신 받는 최소 SQL 타입(타입만, 실행 코드 없음)
 - `lib/room-actions.ts`: 서버에서 실행하는 권한 및 투표 상태 전환
 - `lib/room-rules.ts`: 모임 규칙(한국 날짜·만료·날짜 범위·지역 투표·후보·링크 추가·생성 조건)의 판정과 실패 문구. 화면 미리 검사와 서버 판정이 함께 쓴다.
 - `lib/room-save.ts`: 모임 수정의 저장 루프(버전 조건부 UPDATE 최대 8회)와 성공한 시도 한 번의 알림 발송 예약
@@ -181,12 +184,14 @@ npm run test:e2e
 | `npm run lint`       | `oxlint app api components hooks lib`: 앱·게이트웨이·화면·훅·공통 로직 |
 | `npm run lint:tests` | `oxlint tests`: 테스트 코드                                            |
 | `npm run lint:all`   | `oxlint .`: 위 범위와 스크립트·설정 파일을 포함한 저장소 전체          |
-| `npm test`           | Node 내장 러너의 단위 테스트 379개                                     |
+| `npm test`           | Node 내장 러너의 단위 테스트 401개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
 | `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
 
 `npm test`는 TypeScript로 `tests/*.test.ts`를 임시 폴더에 CommonJS로 컴파일하고, 저장소 `node_modules`를 `NODE_PATH`에 더해 실행한 뒤 정리합니다. Playwright는 `tests/api/`, `tests/e2e/`의 `.spec.ts`만 실행합니다. `test:e2e`의 `meeting.spec.ts`, `sheet-focus.spec.ts`, `meeting-actions.spec.ts`, `meeting-entry.spec.ts`는 실제 API/D1로 사용자 흐름·요청 payload·저장·바텀시트 포커스를 검사합니다. `timing.spec.ts`, `sheet-focus-mocked.spec.ts`, `meeting-actions-mocked.spec.ts`, `meeting-sync.spec.ts`, `meeting-schedule-sync.spec.ts`는 명시적인 모의 응답으로 한국 자정·복귀 이벤트·지연 GET 방어·강제 상태 변경·저장 실패 후 입력과 포커스·초기 조회와 폴링 주기·저장 중 중복 요청 억제·일정 초안 유지를 검증하며 D1 저장 검증을 대신하지 않습니다. `tests/meeting-contract.types.ts`의 요청·응답 계약 검사는 `npm run typecheck`에서 수행합니다.
+
+계정·세션·시도 제한은 `tests/account-store.test.ts`, 만료 정리·모임 목록·행 읽기와 UPDATE는 `tests/room-store.test.ts`(node)에 있습니다. 두 시험은 D1 대신 `tests/support/sqlite-database.ts`(node:sqlite와 실제 마이그레이션)를 쓰며, 로컬·운영 D1 검증을 대신하지 않습니다.
 
 모임 링크의 형태·구성원·만료 판정은 `tests/room-entry.test.ts`(node)에 있습니다. 진입 흐름(로그인 전 보관, 로그인 실패 뒤 유지, 한 번만 소비, 초대 링크 우선)은 `tests/e2e/room-entry.spec.ts`(실제 API/D1와 모의 응답)에, 로그아웃 중복 방지는 `meeting-sync.spec.ts`에 있습니다.
 
