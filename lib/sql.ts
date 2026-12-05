@@ -1,6 +1,6 @@
 // The minimal SQL interface the storage modules take instead of D1 itself
-// (issue #32): D1 satisfies it in the Worker, node:sqlite in the tests. Types
-// only, with no runtime code.
+// (issue #32). D1 satisfies it in the Worker; in the tests a node:sqlite
+// adapter provides the same async methods. Types only, with no runtime code.
 
 export type SqlStatement = {
   bind(...values: unknown[]): SqlStatement;
@@ -16,8 +16,9 @@ export type SqlListStatement = Omit<SqlStatement, 'bind'> & {
 };
 export type SqlListDatabase = { prepare(query: string): SqlListStatement };
 
-// Signup (account and profile) and initialize send their statements as one
-// transaction.
+// One `batch` call runs its statements as one transaction. Signup sends the
+// account and profile rows in one call; initialize makes two calls (create
+// tables, then delete expired rows), each a transaction of its own.
 export type SqlBatchDatabase = SqlListDatabase & {
   batch(statements: SqlListStatement[]): Promise<unknown>;
 };
