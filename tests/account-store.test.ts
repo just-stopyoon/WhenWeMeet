@@ -31,6 +31,9 @@ const tooMany = '시도가 너무 많아요. 15분 후 다시 시도해 주세�
 const sha256 = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 const isHex64 = (text: string) => /^[0-9a-f]{64}$/.test(text);
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// The raw session token is two UUIDs joined (72 characters).
+const isRawToken = (text: string) => new RegExp(`^${uuid}${uuid}$`).test(text);
 
 function fixClock(t: { after(fn: () => void): void }) {
   mock.timers.enable({ apis: ['Date'], now: T0 });
@@ -105,6 +108,7 @@ void test('A2 가입은 솔트·PBKDF2 해시와 토큰 해시를 저장하고 �
     .prepare('SELECT token, expires FROM sessions WHERE name=?')
     .get('a') as { token: string; expires: number };
   assert.equal(session.token === sha256(token), true, '토큰 해시 일치');
+  assert.equal(isRawToken(token), true, '원본 토큰은 UUID 두 개');
   assert.equal(isHex64(session.token), true, '세션 토큰은 64자 hex');
   assert.equal(session.token === token, false, '원본 토큰과 다름');
   assert.equal(session.expires, T0 + 30 * 86400000);
@@ -156,7 +160,8 @@ void test('A4 같은 아이디로 가입하면 duplicate이고 기존 프로필�
     nickname: '새이름',
     ip: IP,
   }).catch((error: unknown) => error);
-  assert.equal(result, 'duplicate', "결과가 'duplicate'");
+  // Boolean only: a wrongly successful signUp would carry a raw token (G8).
+  assert.equal(result === 'duplicate', true, "결과가 'duplicate'");
   assert.equal(
     (
       sqlite
@@ -304,12 +309,17 @@ void test('A10 같은 IP는 50번째 시도까지 받고 51번째를 거절하�
   const fresh = sqliteDatabase();
   for (const [i, ip] of [null, '', 'local'].entries())
     await failure(logIn(fresh.db, { name: `n${i}`, pin: PIN, ip }));
-  const ipKeys = (
-    fresh.sqlite
-      .prepare("SELECT key, count FROM attempts WHERE key LIKE 'login-ip:%'")
-      .all() as { key: string; count: number }[]
-  ).map((row) => [row.key, row.count]);
-  assert.deepEqual(ipKeys, [['login-ip:' + sha256('local'), 3]]);
+  const ipRows = fresh.sqlite
+    .prepare("SELECT key, count FROM attempts WHERE key LIKE 'login-ip:%'")
+    .all() as { key: string; count: number }[];
+  // Separate assertions so a failure prints no key or hash.
+  assert.equal(ipRows.length, 1, 'login-ip 키 하나');
+  assert.equal(
+    ipRows[0]?.key === 'login-ip:' + sha256('local'),
+    true,
+    "null·''·'local'이 같은 키",
+  );
+  assert.equal(ipRows[0]?.count, 3);
 });
 
 void test('A11 IP 한도를 넘긴 시도는 아이디 시도 수를 올리지 않는다', async () => {
