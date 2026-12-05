@@ -6,12 +6,8 @@ import { test } from 'node:test';
 import { newRoom, type Room } from '../lib/meeting';
 import { dispatchPushNotices } from '../lib/push-dispatch';
 import type { PushNotice } from '../lib/push-notices';
-import {
-  d1VapidKeyStore,
-  savePushSubscription,
-  type SqlListDatabase,
-  type SqlListStatement,
-} from '../lib/push-store';
+import { d1VapidKeyStore, savePushSubscription } from '../lib/push-store';
+import type { SqlListDatabase, SqlListStatement } from '../lib/sql';
 import { base64UrlEncode } from '../lib/push-subscription';
 import {
   roomSaveConflict,
