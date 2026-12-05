@@ -1,4 +1,12 @@
 import { env, waitUntil } from 'cloudflare:workers';
+import {
+  limitActions,
+  logIn,
+  logOut,
+  sessionHash,
+  sessionUser,
+  signUp,
+} from '../../../lib/account-store';
 import { newRoom, type Room } from '../../../lib/meeting';
 import type {
   MeetingError,
@@ -64,58 +72,10 @@ const reply = (
     status,
     headers: { 'Cache-Control': 'no-store', ...headers },
   });
-const hex = (bytes: ArrayBuffer) =>
-  Array.from(new Uint8Array(bytes), (b) =>
-    b.toString(16).padStart(2, '0'),
-  ).join('');
-async function digest(text: string) {
-  return hex(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
-  );
-}
-async function pinHash(pin: string, salt: string) {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(pin),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  return hex(
-    await crypto.subtle.deriveBits(
-      {
-        name: 'PBKDF2',
-        salt: new TextEncoder().encode(salt),
-        iterations: 100000,
-        hash: 'SHA-256',
-      },
-      key,
-      256,
-    ),
-  );
-}
 const cookieToken = (req: Request) =>
   req.headers.get('cookie')?.match(/(?:^|;\s*)wwm_session=([^;]+)/)?.[1] || '';
 const cookie = (req: Request, value: string, age: number) =>
   `wwm_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
-async function currentUser(req: Request) {
-  return (
-    await db()
-      .prepare('SELECT name FROM sessions WHERE token = ? AND expires > ?')
-      .bind(await digest(cookieToken(req)), Date.now())
-      .first<{ name: string }>()
-  )?.name;
-}
-async function limit(key: string, maximum: number) {
-  const row = await db()
-    .prepare(
-      'INSERT INTO attempts(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count',
-    )
-    .bind(key, Date.now() + 15 * 60 * 1000)
-    .first<{ count: number }>();
-  if (row!.count > maximum)
-    throw new Error('시도가 너무 많아요. 15분 후 다시 시도해 주세요.');
-}
 async function list(name: string) {
   const result = await db()
     .prepare(
@@ -156,7 +116,7 @@ async function withNames(room: Room): Promise<Room> {
 export async function GET(req: Request) {
   try {
     await initialize();
-    const user = await currentUser(req);
+    const user = await sessionUser(db(), cookieToken(req));
     return reply(
       user
         ? await withPushPublicKey(
@@ -190,66 +150,18 @@ export async function POST(req: Request) {
     const a = JSON.parse(raw) as UnvalidatedAction;
     await initialize();
     if (a.type === 'login' || a.type === 'signup') {
-      const name =
-        typeof a.name === 'string' ? a.name.normalize('NFC').trim() : '';
-      if (
-        !name ||
-        name.length > 20 ||
-        typeof a.pin !== 'string' ||
-        !/^\d{4}$/.test(a.pin) ||
-        Object.hasOwn(Object.prototype, name) ||
-        name === 'prototype'
-      )
-        throw new Error(
-          '아이디는 1~20자, 비밀번호는 숫자 4자리로 입력해 주세요.',
-        );
-      await limit(
-        'login-ip:' +
-          (await digest(req.headers.get('cf-connecting-ip') || 'local')),
-        50,
-      );
-      await limit('login-name:' + name, 10);
-      if (a.type === 'signup') {
-        const nickname =
-          typeof a.nickname === 'string'
-            ? a.nickname.normalize('NFC').trim()
-            : '';
-        if (!nickname || nickname.length > 20)
-          throw new Error('닉네임은 1~20자로 입력해 주세요.');
-        const salt = crypto.randomUUID();
-        const hash = await pinHash(a.pin, salt);
-        try {
-          // One transaction: a duplicate ID cannot replace a profile or create a session.
-          await db().batch([
-            db()
-              .prepare('INSERT INTO accounts(name,salt,hash) VALUES(?,?,?)')
-              .bind(name, salt, hash),
-            db()
-              .prepare(
-                'INSERT INTO account_profiles(account_id,nickname) VALUES(?,?)',
-              )
-              .bind(name, nickname),
-          ]);
-        } catch (error) {
-          if (
-            error instanceof Error &&
-            /UNIQUE constraint failed: accounts\.name/.test(error.message)
-          )
-            return reply({ error: '이미 사용 중인 아이디예요.' }, 409);
-          throw error;
-        }
-      }
-      const account = await db()
-        .prepare('SELECT salt, hash FROM accounts WHERE name=?')
-        .bind(name)
-        .first<{ salt: string; hash: string }>();
-      if (!account || (await pinHash(a.pin, account.salt)) !== account.hash)
-        throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
-      const token = crypto.randomUUID() + crypto.randomUUID();
-      await db()
-        .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
-        .bind(await digest(token), name, Date.now() + 30 * 86400000)
-        .run();
+      const entry = {
+        name: a.name,
+        pin: a.pin,
+        ip: req.headers.get('cf-connecting-ip'),
+      };
+      const session =
+        a.type === 'signup'
+          ? await signUp(db(), { ...entry, nickname: a.nickname })
+          : await logIn(db(), entry);
+      if (session === 'duplicate')
+        return reply({ error: '이미 사용 중인 아이디예요.' }, 409);
+      const { name, token } = session;
       return reply(
         await withPushPublicKey(
           {
@@ -265,22 +177,19 @@ export async function POST(req: Request) {
         },
       );
     }
-    const user = await currentUser(req);
+    const user = await sessionUser(db(), cookieToken(req));
     if (!user) return reply({ error: '다시 로그인해 주세요.' }, 401);
     if (a.type === 'logout') {
-      await db()
-        .prepare('DELETE FROM sessions WHERE token=?')
-        .bind(await digest(cookieToken(req)))
-        .run();
+      await logOut(db(), cookieToken(req));
       return reply({}, 200, { 'Set-Cookie': cookie(req, '', 0) });
     }
-    await limit('action:' + user, 300);
+    await limitActions(db(), user);
     if (a.type === 'pushSubscribe') {
       const subscription = await checkPushSubscription(a.subscription);
       if (!subscription) return reply({ error: pushInvalid }, 400);
       const saved = await savePushSubscription(
         db(),
-        await digest(cookieToken(req)),
+        await sessionHash(cookieToken(req)),
         subscription,
       );
       if (saved === 'session-ended')
