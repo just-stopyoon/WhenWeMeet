@@ -366,9 +366,18 @@ void test('A13 시도 기록의 만료는 첫 시도에 정해져 늘지 않고 
   assert.equal(attemptCount(sqlite, key), 2);
   mock.timers.setTime(T0 + 900001);
   await initialize(db);
-  assert.equal(attemptCount(sqlite, key), 0, 'initialize가 지움');
+  assert.equal(
+    sqlite.prepare('SELECT 1 FROM attempts WHERE key=?').get(key),
+    undefined,
+    'initialize가 그 행을 지움',
+  );
   await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
   assert.equal(attemptCount(sqlite, key), 1, '다시 1부터');
+  assert.equal(
+    expires() === T0 + 900001 + 900000,
+    true,
+    '새 첫 시도의 만료 창',
+  );
 });
 
 void test('A14 세션은 만료 시각과 같으면 거절하고 로그아웃은 그 세션만 지운다', async (t) => {
