@@ -406,6 +406,15 @@ void test('A14 세션은 만료 시각과 같으면 거절하고 로그아웃은
     'sessionHash 일치',
   );
   await logOut(db, first.token);
+  assert.equal(
+    count(
+      sqlite,
+      'SELECT COUNT(*) AS n FROM sessions WHERE token=?',
+      sha256(first.token),
+    ),
+    0,
+    '로그아웃한 세션 행 0',
+  );
   assert.equal(await sessionUser(db, first.token), undefined);
   assert.equal(await sessionUser(db, second.token), 'a');
   assert.equal(
