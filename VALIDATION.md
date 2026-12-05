@@ -2,7 +2,7 @@
 
 ## 2026-12-05 계정·모임 저장소를 route에서 꺼내기(lib/account-store.ts·lib/room-store.ts·lib/sql.ts): node:sqlite 시험·기준 비교
 
-이슈 #32(용어집 커밋과 티켓 T1–T4, PR 하나). 브랜치 `refactor/meeting-store`의 마지막 코드 커밋은 `b45484f`(제품 코드는 `b8a611a`가 마지막, `b45484f`는 시험만 바꿈)이고, macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨습니다. 동작 비교의 기준 커밋은 main 분기점 `ddc4bd6`이고, 그 임시 worktree에서 잰 결과를 기준이라고 부릅니다. 티켓별 기록과 로그는 `.utmp/ticket-32-T1-summary.md`–`.utmp/ticket-32-T4-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과입니다.
+이슈 #32(용어집 커밋과 티켓 T1–T4, PR 하나). 마지막 제품 변경은 `b8a611a`, 최종 단위 시험 변경은 `440bb82`입니다. PR 직전 HTTP 기준 비교는 `b45484f`에서 수행했습니다. macOS, Node 24.3.0, Playwright 1.63.0, Wrangler 4.166.0에서 확인했습니다. 이 절을 더한 커밋은 문서만 바꿨습니다. 동작 비교의 기준 커밋은 main 분기점 `ddc4bd6`이고, 그 임시 worktree에서 잰 결과를 기준이라고 부릅니다. 티켓별 기록과 로그는 `.utmp/ticket-32-T1-summary.md`–`.utmp/ticket-32-T4-summary.md`에 있습니다(커밋하지 않음). 모두 로컬 결과입니다.
 
 ### 실행한 검사
 
@@ -18,6 +18,18 @@
 | 8. 전체 검증(티켓별)                                                                    | `npm run typecheck` → `npm run lint:all` → `npm run test:all`(`verify.py`, 작업 트리 깨끗함)                                                                                                         | 모두 `VERIFY result=PASS scope=all checks=3 failed=0`. `40bc1c5`: 단위 379·Playwright 251(실행 `20261205T164839-360609b7bf7a`). `ca51d22`: 단위 392·Playwright 251(실행 `20261205T181507-e117a2d983d9`). `b45484f`: 단위 401·Playwright 251, skip 없음(실행 `20261205T183933-7fe51286ad18`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 9. route 축소                                                                           | `git ls-files --error-unmatch app/api/meeting/route.ts lib/account-store.ts lib/room-store.ts lib/sql.ts` 뒤 이슈 완료 조건 3의 `git grep` 세 개, `git diff --exit-code ddc4bd6 -- lib/room-save.ts` | ls-files exit 0, 세 grep 모두 exit 1, room-save diff 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 10. 공백                                                                                | `git diff --check`                                                                                                                                                                                   | 통과                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+### 최종 리뷰 반영과 로컬 전체 검증
+
+최종 검수에서 로그아웃 처리를 세션 만료로 바꿔도 기존 A14가 통과하는 점을 확인했습니다. `440bb82`에서 로그아웃 직후 해당 세션 행 수가 0인지 직접 확인하도록 A14를 보강했습니다. 정상 구현은 통과했고, 만료 처리만 하는 대조에서는 실제 행 수 1로 새 단언이 실패했습니다.
+
+A14 보강의 커밋 전 성공 로그(`.utmp/ticket-32-T2/a14-fix/checks/run.log`)는 401개 통과였습니다. 원문 계수 최초 판정은 4건·종료 3이었고, 네 건 모두 시험 소요 시간 숫자 안에서 우연히 일치했습니다. 위치는 93행 36열, 163행 69열, 246행 50열, 297행 30열이며 각각 길이 4입니다. 토큰과 미분류 일치는 0건입니다. 계수와 커밋을 한 명령에서 실행해 판독 전에 커밋이 생성됐습니다. 사용자 승인에 따라 원본과 판정을 보존했습니다. 조건 5의 T2 지정 성공 로그(`ca51d22`)는 원문 일치 0건입니다.
+
+원격 main(`ddc4bd6`)을 확인한 뒤 깨끗한 `440bb82`에서 최종 전체 검증을 실행했습니다. 타입 검사·린트·전체 시험이 통과했고, 단위 시험 401개와 Playwright 251개가 통과했습니다. 건너뛴 단계와 시험은 0개입니다. 아래 네 API 시험도 이 실행에서 통과했습니다. 실행 기록은 `.utmp/final-verify-32/20261205T191109-80364a0e0b3e/`에 있습니다.
+
+```text
+VERIFY result=PASS scope=all checks=3 failed=0
+```
 
 ### 화면 촬영 생략(추가 결정 D3)
 
