@@ -7,9 +7,8 @@ import {
   d1VapidKeyStore,
   removePushSubscription,
   savePushSubscription,
-  type SqlDatabase,
-  type SqlStatement,
 } from '../lib/push-store';
+import type { SqlDatabase, SqlStatement } from '../lib/sql';
 import { loadPushPublicKey, withPushPublicKey } from '../lib/vapid-keys';
 
 // Issue #14 T2: the SQL in lib/push-store.ts run on SQLite (D1's engine) with

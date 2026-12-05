@@ -1,19 +1,13 @@
 // D1 storage for Web Push (issue #14 T2): subscriptions and the VAPID key row,
 // both created by drizzle/0002_push_subscriptions.sql. Only a minimal SQL
 // interface is taken (D1 satisfies it) so this module never imports
-// `cloudflare:workers`. initialize() in the API route must not reference these
+// `cloudflare:workers`. initialize() in lib/room-store.ts must not reference these
 // tables: a database without 0002 keeps working, and a deleted session takes
 // its subscriptions with it through the foreign key cascade.
 
 import type { PushSubscriptionRecord } from './push-subscription';
+import type { SqlDatabase, SqlListDatabase } from './sql';
 import type { StoredVapidKey, VapidKeyStore } from './vapid-keys';
-
-export type SqlStatement = {
-  bind(...values: unknown[]): SqlStatement;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<{ meta: { changes: number } }>;
-};
-export type SqlDatabase = { prepare(query: string): SqlStatement };
 
 export function d1VapidKeyStore(db: SqlDatabase): VapidKeyStore {
   return {
@@ -94,13 +88,6 @@ export async function removePushSubscription(
     .run();
   return result.meta.changes > 0;
 }
-
-// Delivery (issue #14 T3) also lists rows, which needs `all()`.
-export type SqlListStatement = Omit<SqlStatement, 'bind'> & {
-  bind(...values: unknown[]): SqlListStatement;
-  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-};
-export type SqlListDatabase = { prepare(query: string): SqlListStatement };
 
 export type PushTarget = PushSubscriptionRecord & {
   account: string;

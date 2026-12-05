@@ -1,0 +1,429 @@
+import assert from 'node:assert/strict';
+import { createHash, pbkdf2Sync, randomUUID } from 'node:crypto';
+import { mock, test } from 'node:test';
+import {
+  limitActions,
+  logIn,
+  logOut,
+  sessionHash,
+  sessionUser,
+  signUp,
+} from '../lib/account-store';
+import { initialize } from '../lib/room-store';
+import { sqliteDatabase } from './support/sqlite-database';
+
+// Issue #32: lib/account-store.ts on node:sqlite with the real migrations.
+// PINs, tokens and hashes are compared only as booleans so a failure never
+// prints them (G8). The clock is fixed through mock.timers' Date only (D1).
+// Counter tests start from a new database each time.
+
+type Sqlite = ReturnType<typeof sqliteDatabase>['sqlite'];
+
+const T0 = Date.parse('2099-01-19T16:00:00Z');
+const PIN = '7316';
+const OTHER_PIN = '2958';
+const WRONG_PIN = '6043';
+const IP = '198.51.100.7';
+const shapeError = '아이디는 1~20자, 비밀번호는 숫자 4자리로 입력해 주세요.';
+const nicknameError = '닉네임은 1~20자로 입력해 주세요.';
+const loginError = '아이디 또는 비밀번호를 확인해 주세요.';
+const tooMany = '시도가 너무 많아요. 15분 후 다시 시도해 주세요.';
+
+const sha256 = (text: string) =>
+  createHash('sha256').update(text).digest('hex');
+const isHex64 = (text: string) => /^[0-9a-f]{64}$/.test(text);
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// The raw session token is two UUIDs joined (72 characters).
+const isRawToken = (text: string) => new RegExp(`^${uuid}${uuid}$`).test(text);
+
+function fixClock(t: { after(fn: () => void): void }) {
+  mock.timers.enable({ apis: ['Date'], now: T0 });
+  t.after(() => mock.timers.reset());
+}
+function created(result: Awaited<ReturnType<typeof signUp>>) {
+  if (result === 'duplicate') throw new Error('signUp returned duplicate');
+  return result;
+}
+// The error message of a rejected call, or '' when it resolved.
+const failure = (promise: Promise<unknown>) =>
+  promise.then(
+    () => '',
+    (error: unknown) => (error instanceof Error ? error.message : 'non-error'),
+  );
+const count = (sqlite: Sqlite, sql: string, ...values: (string | number)[]) =>
+  Number((sqlite.prepare(sql).get(...values) as { n: number }).n);
+const rows = (sqlite: Sqlite, table: string) =>
+  count(sqlite, `SELECT COUNT(*) AS n FROM ${table}`);
+const attemptCount = (sqlite: Sqlite, key: string) =>
+  Number(
+    (
+      sqlite.prepare('SELECT count FROM attempts WHERE key=?').get(key) as
+        | { count: number }
+        | undefined
+    )?.count ?? 0,
+  );
+// An account row in the stored format, inserted without signUp so no attempt is counted.
+function addAccount(
+  sqlite: Sqlite,
+  name: string,
+  pin: string,
+  nickname = name,
+) {
+  const salt = randomUUID();
+  sqlite
+    .prepare('INSERT INTO accounts(name,salt,hash) VALUES(?,?,?)')
+    .run(
+      name,
+      salt,
+      pbkdf2Sync(pin, salt, 100000, 32, 'sha256').toString('hex'),
+    );
+  sqlite
+    .prepare('INSERT INTO account_profiles(account_id,nickname) VALUES(?,?)')
+    .run(name, nickname);
+}
+
+void test('A1 가입하면 계정·프로필·세션이 한 행씩 생기고 세션이 그 아이디를 가리킨다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const result = created(
+    await signUp(db, { name: 'a', pin: PIN, nickname: '에이', ip: IP }),
+  );
+  assert.equal(
+    await sessionUser(db, result.token),
+    'a',
+    'sessionUser가 그 이름',
+  );
+  assert.equal(result.name, 'a');
+  assert.equal(rows(sqlite, 'accounts'), 1);
+  assert.equal(rows(sqlite, 'account_profiles'), 1);
+  assert.equal(rows(sqlite, 'sessions'), 1);
+});
+
+void test('A2 가입은 솔트·PBKDF2 해시와 토큰 해시를 저장하고 세션은 30일 뒤 만료된다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const { token } = created(
+    await signUp(db, { name: 'a', pin: PIN, nickname: '에이', ip: IP }),
+  );
+  const session = sqlite
+    .prepare('SELECT token, expires FROM sessions WHERE name=?')
+    .get('a') as { token: string; expires: number };
+  assert.equal(session.token === sha256(token), true, '토큰 해시 일치');
+  assert.equal(isRawToken(token), true, '원본 토큰은 UUID 두 개');
+  assert.equal(isHex64(session.token), true, '세션 토큰은 64자 hex');
+  assert.equal(session.token === token, false, '원본 토큰과 다름');
+  assert.equal(session.expires, T0 + 30 * 86400000);
+  const account = sqlite
+    .prepare('SELECT salt, hash FROM accounts WHERE name=?')
+    .get('a') as { salt: string; hash: string };
+  assert.equal(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+      account.salt,
+    ),
+    true,
+    '솔트는 UUID 형식',
+  );
+  assert.equal(isHex64(account.hash), true, '해시는 64자 hex');
+  assert.equal(
+    account.hash ===
+      pbkdf2Sync(PIN, account.salt, 100000, 32, 'sha256').toString('hex'),
+    true,
+    '해시 일치',
+  );
+});
+
+void test('A3 저장 형식으로 직접 넣은 계정에 맞는 비밀번호로 로그인하고 틀린 비밀번호는 거절한다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, 'a', PIN);
+  assert.equal(
+    await logIn(db, { name: 'a', pin: PIN, ip: IP }).then(
+      (result) => result.name,
+      () => undefined,
+    ),
+    'a',
+    '맞는 PIN 성공',
+  );
+  assert.equal(
+    await failure(logIn(db, { name: 'a', pin: WRONG_PIN, ip: IP })),
+    loginError,
+  );
+});
+
+void test('A4 같은 아이디로 가입하면 duplicate이고 기존 프로필과 세션이 그대로다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, 'dup', PIN, '원래');
+  sqlite
+    .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
+    .run(sha256('existing-session'), 'dup', Date.now() + 86400000);
+  const result = await signUp(db, {
+    name: 'dup',
+    pin: OTHER_PIN,
+    nickname: '새이름',
+    ip: IP,
+  }).catch((error: unknown) => error);
+  // Boolean only: a wrongly successful signUp would carry a raw token (G8).
+  assert.equal(result === 'duplicate', true, "결과가 'duplicate'");
+  assert.equal(
+    (
+      sqlite
+        .prepare('SELECT nickname FROM account_profiles WHERE account_id=?')
+        .get('dup') as { nickname: string }
+    ).nickname,
+    '원래',
+  );
+  assert.equal(rows(sqlite, 'sessions'), 1);
+});
+
+void test('A5 프로필 INSERT가 실패하면 먼저 실행된 계정 INSERT도 롤백된다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  sqlite.exec(
+    "CREATE TRIGGER block_b BEFORE INSERT ON account_profiles WHEN NEW.account_id = 'b' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+  );
+  const result = await signUp(db, {
+    name: 'b',
+    pin: PIN,
+    nickname: '비',
+    ip: IP,
+  }).catch((error: unknown) => error);
+  assert.equal(result instanceof Error, true, "예외('duplicate' 아님)");
+  assert.equal(
+    count(sqlite, 'SELECT COUNT(*) AS n FROM accounts WHERE name=?', 'b'),
+    0,
+    "accounts의 'b' 0행",
+  );
+  assert.equal(rows(sqlite, 'sessions'), 0);
+});
+
+void test('A6 없는 아이디 로그인은 틀린 비밀번호와 같은 문구이고 세션을 만들지 않는다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, 'known', PIN);
+  const wrong = await failure(
+    logIn(db, { name: 'known', pin: WRONG_PIN, ip: IP }),
+  );
+  const missing = await failure(logIn(db, { name: 'ghost', pin: PIN, ip: IP }));
+  assert.equal(missing, wrong, '문구가 같음');
+  assert.equal(missing, loginError);
+  assert.equal(rows(sqlite, 'sessions'), 0);
+});
+
+void test('A7 형식이 틀린 아이디·비밀번호는 시도로 세지 않고 이름은 NFC로 저장한다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  const inputs: { name: unknown; pin: unknown }[] = [
+    ...[
+      '',
+      '   ',
+      'a'.repeat(21),
+      null,
+      3,
+      'prototype',
+      'constructor',
+      'toString',
+    ].map((name) => ({ name, pin: PIN })),
+    ...['123', '12345', 'abcd', 1234, null].map((pin) => ({ name: 'a', pin })),
+  ];
+  for (const input of inputs) {
+    assert.equal(
+      await failure(logIn(db, { ...input, ip: IP })),
+      shapeError,
+      `로그인 ${typeof input.name}·${typeof input.pin}`,
+    );
+    assert.equal(
+      await failure(signUp(db, { ...input, nickname: '닉', ip: IP })),
+      shapeError,
+      `가입 ${typeof input.name}·${typeof input.pin}`,
+    );
+  }
+  assert.equal(rows(sqlite, 'attempts'), 0, 'attempts 0행');
+  created(
+    await signUp(db, {
+      name: '가 ',
+      pin: PIN,
+      nickname: '닉',
+      ip: IP,
+    }),
+  );
+  assert.equal(
+    count(sqlite, 'SELECT COUNT(*) AS n FROM accounts WHERE name=?', '가'),
+    1,
+    'NFC 이름으로 저장',
+  );
+});
+
+void test('A8 닉네임 검사는 두 시도 제한 뒤에 있어서 거절돼도 시도로 센다', async () => {
+  for (const nickname of ['', 'a'.repeat(21), null, 7]) {
+    const { sqlite, db } = sqliteDatabase();
+    assert.equal(
+      await failure(signUp(db, { name: 'a', pin: PIN, nickname, ip: IP })),
+      nicknameError,
+    );
+    assert.equal(
+      attemptCount(sqlite, 'login-name:a'),
+      1,
+      `login-name count 1 (${typeof nickname})`,
+    );
+    assert.equal(attemptCount(sqlite, 'login-ip:' + sha256(IP)), 1);
+    assert.equal(rows(sqlite, 'accounts'), 0);
+  }
+});
+
+void test('A9 같은 아이디는 10번째 시도까지 받고 11번째는 맞는 비밀번호여도 거절한다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, 'a', PIN);
+  for (let i = 1; i <= 9; i++)
+    assert.equal(
+      await failure(logIn(db, { name: 'a', pin: WRONG_PIN, ip: IP })),
+      loginError,
+    );
+  assert.equal(
+    await failure(logIn(db, { name: 'a', pin: PIN, ip: IP })),
+    '',
+    '10번째 맞는 PIN 성공',
+  );
+  await assert.rejects(
+    logIn(db, { name: 'a', pin: PIN, ip: IP }),
+    { message: tooMany },
+    '11번째 거절',
+  );
+});
+
+void test('A10 같은 IP는 50번째 시도까지 받고 51번째를 거절하며 IP 원문을 저장하지 않는다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  for (let i = 1; i <= 50; i++)
+    assert.equal(
+      await failure(logIn(db, { name: `u${i}`, pin: PIN, ip: IP })),
+      loginError,
+    );
+  await assert.rejects(
+    logIn(db, { name: 'u51', pin: PIN, ip: IP }),
+    { message: tooMany },
+    '51번째 거절',
+  );
+  const keys = (
+    sqlite.prepare('SELECT key FROM attempts').all() as { key: string }[]
+  ).map((row) => row.key);
+  assert.equal(
+    keys.some((key) => key.includes(IP)),
+    false,
+    'attempts 키에 IP 원문 없음',
+  );
+
+  const fresh = sqliteDatabase();
+  for (const [i, ip] of [null, '', 'local'].entries())
+    await failure(logIn(fresh.db, { name: `n${i}`, pin: PIN, ip }));
+  const ipRows = fresh.sqlite
+    .prepare("SELECT key, count FROM attempts WHERE key LIKE 'login-ip:%'")
+    .all() as { key: string; count: number }[];
+  // Separate assertions so a failure prints no key or hash.
+  assert.equal(ipRows.length, 1, 'login-ip 키 하나');
+  assert.equal(
+    ipRows[0]?.key === 'login-ip:' + sha256('local'),
+    true,
+    "null·''·'local'이 같은 키",
+  );
+  assert.equal(ipRows[0]?.count, 3);
+});
+
+void test('A11 IP 한도를 넘긴 시도는 아이디 시도 수를 올리지 않는다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  for (let i = 1; i <= 50; i++)
+    await failure(logIn(db, { name: `u${i}`, pin: PIN, ip: IP }));
+  const before = attemptCount(sqlite, 'login-name:x');
+  assert.equal(
+    await failure(logIn(db, { name: 'x', pin: PIN, ip: IP })),
+    tooMany,
+  );
+  assert.equal(attemptCount(sqlite, 'login-name:x') - before, 0, '증가량 0');
+});
+
+void test('A12 행동 한도는 사용자마다 300번째까지 받고 301번째를 거절한다', async () => {
+  const { db } = sqliteDatabase();
+  for (let i = 1; i <= 300; i++) await limitActions(db, 'u');
+  await assert.rejects(
+    limitActions(db, 'u'),
+    { message: tooMany },
+    '301번째 예외',
+  );
+  for (let i = 1; i <= 300; i++) await limitActions(db, 'v');
+});
+
+void test('A13 시도 기록의 만료는 첫 시도에 정해져 늘지 않고 initialize가 지우면 다시 1부터 센다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const key = 'login-name:a';
+  const expires = () =>
+    Number(
+      (
+        sqlite.prepare('SELECT expires FROM attempts WHERE key=?').get(key) as {
+          expires: number;
+        }
+      ).expires,
+    );
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(expires() === T0 + 900000, true, '첫 시도 expires');
+  mock.timers.setTime(T0 + 5000);
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(expires() === T0 + 900000, true, '둘째 시도 뒤 expires 불변');
+  assert.equal(attemptCount(sqlite, key), 2);
+  mock.timers.setTime(T0 + 900001);
+  await initialize(db);
+  assert.equal(
+    sqlite.prepare('SELECT 1 FROM attempts WHERE key=?').get(key),
+    undefined,
+    'initialize가 그 행을 지움',
+  );
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(attemptCount(sqlite, key), 1, '다시 1부터');
+  assert.equal(
+    expires() === T0 + 900001 + 900000,
+    true,
+    '새 첫 시도의 만료 창',
+  );
+});
+
+void test('A14 세션은 만료 시각과 같으면 거절하고 로그아웃은 그 세션만 지운다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  assert.equal(await sessionUser(db, ''), undefined);
+  assert.equal(await sessionUser(db, 'unknown-session'), undefined);
+  addAccount(sqlite, 'a', PIN);
+  sqlite
+    .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
+    .run(sha256('boundary-session'), 'a', T0);
+  assert.equal(
+    await sessionUser(db, 'boundary-session'),
+    undefined,
+    '경계 행 거절',
+  );
+  const first = await logIn(db, { name: 'a', pin: PIN, ip: IP });
+  const second = await logIn(db, { name: 'a', pin: PIN, ip: IP });
+  assert.equal(
+    count(
+      sqlite,
+      'SELECT COUNT(*) AS n FROM sessions WHERE token=?',
+      await sessionHash(first.token),
+    ) === 1,
+    true,
+    'sessionHash 일치',
+  );
+  await logOut(db, first.token);
+  assert.equal(
+    count(
+      sqlite,
+      'SELECT COUNT(*) AS n FROM sessions WHERE token=?',
+      sha256(first.token),
+    ),
+    0,
+    '로그아웃한 세션 행 0',
+  );
+  assert.equal(await sessionUser(db, first.token), undefined);
+  assert.equal(await sessionUser(db, second.token), 'a');
+  assert.equal(
+    count(
+      sqlite,
+      'SELECT COUNT(*) AS n FROM sessions WHERE name=? AND expires > ?',
+      'a',
+      T0,
+    ),
+    1,
+  );
+});

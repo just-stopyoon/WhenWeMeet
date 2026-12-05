@@ -9,8 +9,8 @@ import {
   isPushTargetCurrent,
   listPushTargets,
   removeGonePushSubscription,
-  type SqlListDatabase,
 } from './push-store';
+import type { SqlListDatabase } from './sql';
 import { loadVapidKey, type VapidKeyStore } from './vapid-keys';
 import { sendPush } from './web-push';
 
