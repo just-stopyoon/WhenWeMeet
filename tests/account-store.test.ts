@@ -9,6 +9,7 @@ import {
   sessionUser,
   signUp,
 } from '../lib/account-store';
+import { initialize } from '../lib/room-store';
 import { sqliteDatabase } from './support/sqlite-database';
 
 // Issue #32: lib/account-store.ts on node:sqlite with the real migrations.
@@ -343,6 +344,31 @@ void test('A12 행동 한도는 사용자마다 300번째까지 받고 301번째
     '301번째 예외',
   );
   for (let i = 1; i <= 300; i++) await limitActions(db, 'v');
+});
+
+void test('A13 시도 기록의 만료는 첫 시도에 정해져 늘지 않고 initialize가 지우면 다시 1부터 센다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const key = 'login-name:a';
+  const expires = () =>
+    Number(
+      (
+        sqlite.prepare('SELECT expires FROM attempts WHERE key=?').get(key) as {
+          expires: number;
+        }
+      ).expires,
+    );
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(expires() === T0 + 900000, true, '첫 시도 expires');
+  mock.timers.setTime(T0 + 5000);
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(expires() === T0 + 900000, true, '둘째 시도 뒤 expires 불변');
+  assert.equal(attemptCount(sqlite, key), 2);
+  mock.timers.setTime(T0 + 900001);
+  await initialize(db);
+  assert.equal(attemptCount(sqlite, key), 0, 'initialize가 지움');
+  await failure(logIn(db, { name: 'a', pin: PIN, ip: IP }));
+  assert.equal(attemptCount(sqlite, key), 1, '다시 1부터');
 });
 
 void test('A14 세션은 만료 시각과 같으면 거절하고 로그아웃은 그 세션만 지운다', async (t) => {
