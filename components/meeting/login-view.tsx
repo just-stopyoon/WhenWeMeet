@@ -1,3 +1,4 @@
+import { Eye, EyeOff } from 'lucide-react';
 import Image from 'next/image';
 import { CTA, Heading } from './ui';
 
@@ -6,12 +7,14 @@ type LoginViewProps = {
   accountId: string;
   nick: string;
   pin: string;
+  pinVisible: boolean;
   error: string;
   busy: boolean;
   onModeChange: () => void;
   onIdChange: (value: string) => void;
   onNickChange: (value: string) => void;
   onPinChange: (value: string) => void;
+  onPinVisibleChange: (visible: boolean) => void;
   onSubmit: () => void;
 };
 
@@ -20,12 +23,14 @@ export function LoginView({
   accountId,
   nick,
   pin,
+  pinVisible,
   error,
   busy,
   onModeChange,
   onIdChange,
   onNickChange,
   onPinChange,
+  onPinVisibleChange,
   onSubmit,
 }: LoginViewProps) {
   return (
@@ -85,20 +90,36 @@ export function LoginView({
               <small>다른 사람과 같은 닉네임도 사용할 수 있어요.</small>
             </label>
           )}
-          <label className="field">
-            숫자 4자리 비밀번호
-            <input
-              type="password"
-              autoComplete={signup ? 'new-password' : 'current-password'}
-              inputMode="numeric"
-              required
-              pattern="[0-9]{4}"
-              maxLength={4}
-              value={pin}
-              onChange={(e) => onPinChange(e.target.value.replace(/\D/g, ''))}
-              placeholder="숫자 4자리"
-            />
-          </label>
+          {/* The toggle sits outside the label so the input keeps its exact name. */}
+          <div className="pin-field">
+            <label className="field">
+              숫자 4자리 비밀번호
+              <input
+                type={pinVisible ? 'text' : 'password'}
+                autoComplete={signup ? 'new-password' : 'current-password'}
+                inputMode="numeric"
+                required
+                pattern="[0-9]{4}"
+                maxLength={4}
+                value={pin}
+                onChange={(e) => onPinChange(e.target.value.replace(/\D/g, ''))}
+                placeholder="숫자 4자리"
+              />
+            </label>
+            <button
+              type="button"
+              className="icon-button pin-toggle"
+              aria-label="비밀번호 보기"
+              aria-pressed={pinVisible}
+              onClick={() => onPinVisibleChange(!pinVisible)}
+            >
+              {pinVisible ? (
+                <EyeOff size={20} color="#8b95a1" aria-hidden />
+              ) : (
+                <Eye size={20} color="#8b95a1" aria-hidden />
+              )}
+            </button>
+          </div>
           <button type="submit" hidden tabIndex={-1} aria-hidden="true">
             제출
           </button>

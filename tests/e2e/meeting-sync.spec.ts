@@ -408,3 +408,392 @@ test('로그아웃 버튼을 같은 틱에 두 번 눌러도 logout을 한 번�
     release();
   }
 });
+
+// #34 E3·E3c: a poll that answers signed out resets the login form once.
+// Mock values only (not account credentials).
+const resetUser = 'reset-user';
+const resetNick = '초기화 닉네임';
+const resetPin = '0123';
+const resetCode = 'RESET0000001';
+
+async function expectFirstLoginScreen(page: Page) {
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    '반가워요!',
+  );
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue('');
+  await expect
+    .poll(() =>
+      page
+        .getByLabel('숫자 4자리 비밀번호', { exact: true })
+        .evaluateAll((fields) =>
+          fields.map((field) => (field as HTMLInputElement).value === ''),
+        ),
+    )
+    .toEqual([true]);
+  await expect(page.locator('main .error')).toHaveCount(0);
+  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await expect(
+    page.getByPlaceholder('친구들이 알아볼 수 있는 이름'),
+  ).toHaveValue('');
+  await page
+    .getByRole('button', { name: '이미 계정이 있어요 · 로그인' })
+    .click();
+}
+
+test('세션이 끊긴 폴링은 가입 탭·입력·참가 코드·오류를 비운 로그인 화면으로 한 번 되돌린다', async ({
+  page,
+}) => {
+  const signedIn = { user: resetUser, nickname: resetNick, rooms: [] };
+  let answer: 'user' | 'anonymous' = 'user';
+  let session = false;
+  const posts: string[] = [];
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        json: session && answer === 'user' ? signedIn : { user: '', rooms: [] },
+      });
+      return;
+    }
+    const type = String(
+      (route.request().postDataJSON() as { type: unknown }).type,
+    );
+    posts.push(type);
+    if (type === 'signup' || type === 'login') {
+      session = true;
+      await route.fulfill({ json: signedIn });
+    } else if (type === 'join')
+      await route.fulfill({ status: 400, json: { error: '참가 코드 오류' } });
+    else
+      await route.fulfill({
+        status: 400,
+        json: { error: '예상하지 않은 저장' },
+      });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+  await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill(resetNick);
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(resetPin);
+  await page.getByRole('button', { name: '회원가입', exact: true }).click();
+  await page.getByRole('button', { name: '코드로 참가' }).click();
+  await page.getByLabel('초대 코드', { exact: true }).fill(resetCode);
+  await page
+    .getByRole('button', { name: '모임 참가하기', exact: true })
+    .click();
+  await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+
+  // A list that still has the user keeps the join screen as it was.
+  await advanceToPoll(page);
+  await expect(page.locator('header b')).toHaveText('모임 참가');
+  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue(
+    resetCode,
+  );
+  await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+
+  answer = 'anonymous';
+  await advanceToPoll(page);
+  await expectFirstLoginScreen(page);
+
+  answer = 'user';
+  await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(resetPin);
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    `${resetNick}님`,
+  );
+  await page.getByRole('button', { name: '코드로 참가' }).click();
+  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue('');
+  expect(posts).toEqual(['signup', 'join', 'login']);
+});
+
+test('설정 시트가 열린 채 세션이 끊기면 시트를 닫고 로그인 입력을 비운다', async ({
+  page,
+}) => {
+  const signedIn = { user: resetUser, nickname: resetNick, rooms: [] };
+  let session = false;
+  let answer: 'user' | 'anonymous' = 'user';
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        json: session && answer === 'user' ? signedIn : { user: '', rooms: [] },
+      });
+      return;
+    }
+    session = true;
+    await route.fulfill({ json: signedIn });
+  });
+  await page.goto('/');
+  await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+  await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(resetPin);
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await expect(
+    page.getByRole('dialog', { name: '내 계정', exact: true }),
+  ).toBeVisible();
+  answer = 'anonymous';
+  await advanceToPoll(page);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expectFirstLoginScreen(page);
+});
+
+test('다른 사용자의 목록을 받은 폴링은 로그인 화면으로 가지 않고 그 사용자로 바뀐다', async ({
+  page,
+}) => {
+  let user = { user: resetUser, nickname: resetNick, rooms: [] };
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') await route.fulfill({ json: user });
+    else
+      await route.fulfill({
+        status: 400,
+        json: { error: '예상하지 않은 저장' },
+      });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    `${resetNick}님`,
+  );
+  user = { user: 'other-user', nickname: '다른 사람', rooms: [] };
+  await advanceToPoll(page);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    '다른 사람님',
+  );
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveCount(0);
+});
+
+// #34 E3b: the poll does not lock a GET in flight, so the 4s and 8s ticks can
+// both answer signed out. Only the first answer resets; typing in between is kept.
+// The page clock is paused, so "processed" is read from completed JSON reads
+// plus MessageChannel turns (not faked by the clock) for React to commit.
+type JsonReads = { jsonReads: number };
+async function countJsonReads(page: Page) {
+  await page.addInitScript(() => {
+    const read = Reflect.get(Response.prototype, 'json') as (
+      this: Response,
+    ) => Promise<unknown>;
+    const state = window as unknown as JsonReads;
+    state.jsonReads = 0;
+    Response.prototype.json = async function (this: Response) {
+      const data: unknown = await read.call(this);
+      state.jsonReads++;
+      return data;
+    };
+  });
+}
+const jsonReads = (page: Page) =>
+  page.evaluate(() => (window as unknown as JsonReads).jsonReads);
+async function settleAfterRead(page: Page, reads: number) {
+  await expect.poll(() => jsonReads(page)).toBeGreaterThanOrEqual(reads);
+  for (let turn = 0; turn < 3; turn++)
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => resolve();
+          channel.port2.postMessage(null);
+        }),
+    );
+}
+
+for (const first of [0, 1]) {
+  test(`겹친 익명 GET 두 건은 ${first === 0 ? '먼저 보낸' : '나중에 보낸'} 응답에서만 초기화하고 그 사이 입력을 지우지 않는다`, async ({
+    page,
+  }) => {
+    const signedIn = { user: resetUser, nickname: resetNick, rooms: [] };
+    const held: Route[] = [];
+    let session = false;
+    await pauseBeforeLoad(page);
+    await countJsonReads(page);
+    await page.route('**/api/meeting', async (route) => {
+      if (route.request().method() !== 'GET') {
+        session = true;
+        await route.fulfill({ json: signedIn });
+      } else if (!session)
+        await route.fulfill({ json: { user: '', rooms: [] } });
+      else held.push(route);
+    });
+    await page.goto('/');
+    await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+    await page
+      .getByLabel('숫자 4자리 비밀번호', { exact: true })
+      .fill(resetPin);
+    await page.getByRole('button', { name: '로그인', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      `${resetNick}님`,
+    );
+    await page.clock.runFor(4000);
+    await expect.poll(() => held.length).toBe(1);
+    await page.clock.runFor(4000);
+    await expect.poll(() => held.length).toBe(2);
+
+    const answer = async (route: Route) => {
+      const reads = await jsonReads(page);
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      await settleAfterRead(page, reads + 1);
+    };
+    await answer(held[first]);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      '반가워요!',
+    );
+    const idField = page.getByLabel('아이디', { exact: true });
+    await expect(idField).toHaveValue('');
+    await idField.fill('typed-again');
+    await answer(held[1 - first]);
+    await expect(idField).toHaveValue('typed-again');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      '반가워요!',
+    );
+    expect(held).toHaveLength(2);
+  });
+}
+
+// #34 T4·E6, mocked: failures keep the tab, values and the shown PIN; a
+// successful sign-in then logout comes back hidden. displayPin matches the
+// screenshot value and is not an account credential.
+const displayPin = '0739';
+
+test('비밀번호를 보인 채 실패한 로그인·가입·통신은 탭·값·보기 상태를 지키고 성공 뒤 로그아웃하면 가린다', async ({
+  page,
+}) => {
+  const posts: string[] = [];
+  const replies: ((route: Route) => Promise<void>)[] = [
+    (route) => route.fulfill({ status: 400, json: { error: '로그인 실패' } }),
+    (route) => route.fulfill({ status: 409, json: { error: '가입 실패' } }),
+    (route) => route.abort(),
+    (route) =>
+      route.fulfill({
+        json: { user: resetUser, nickname: resetNick, rooms: [] },
+      }),
+    (route) => route.fulfill({ json: {} }),
+  ];
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as MeetingRequest).type);
+    await replies.shift()!(route);
+  });
+  await page.goto('/');
+  const id = page.getByLabel('아이디', { exact: true });
+  const nick = page.getByPlaceholder('친구들이 알아볼 수 있는 이름');
+  const pin = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
+  const toggle = page.getByRole('button', {
+    name: '비밀번호 보기',
+    exact: true,
+  });
+  const heading = page.getByRole('heading', { level: 1 });
+  const expectKept = async (signup: boolean, error: string | null) => {
+    await expect(heading).toContainText(signup ? '처음 만나요!' : '반가워요!');
+    await expect(id).toHaveValue(resetUser);
+    if (signup) await expect(nick).toHaveValue(resetNick);
+    await expect(pin).toHaveValue(displayPin);
+    await expect(pin).toHaveAttribute('type', 'text');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    if (error) await expect(page.locator('main .error')).toHaveText(error);
+    else await expect(page.locator('main .error')).toHaveCount(1);
+    await expect(
+      page.getByRole('button', {
+        name: signup ? '회원가입' : '로그인',
+        exact: true,
+      }),
+    ).toBeEnabled();
+  };
+
+  await id.fill(resetUser);
+  await pin.fill(displayPin);
+  await toggle.click();
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expectKept(false, '로그인 실패');
+
+  await page
+    .getByRole('button', { name: '처음이에요 · 회원가입', exact: true })
+    .click();
+  await nick.fill(resetNick);
+  await pin.fill(displayPin);
+  await toggle.click();
+  await page.getByRole('button', { name: '회원가입', exact: true }).click();
+  await expectKept(true, '가입 실패');
+  await page.getByRole('button', { name: '회원가입', exact: true }).click();
+  await expect.poll(() => posts.length).toBe(3);
+  await expectKept(true, null);
+
+  await page
+    .getByRole('button', { name: '이미 계정이 있어요 · 로그인', exact: true })
+    .click();
+  await pin.fill(displayPin);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(heading).toContainText(`${resetNick}님`);
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: '로그아웃' })
+    .click();
+  await expect(heading).toContainText('반가워요!');
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect(posts).toEqual(['login', 'signup', 'signup', 'login', 'logout']);
+});
+
+// #34 review Spec 4, mocked: only the contract's anonymous user ('') ends the
+// session (covered by the session-end poll test above). An answer missing user,
+// or with null or a number, keeps the drafts. Such an answer also stops
+// polling (no user), so each shape gets its own page.
+for (const [shape, malformed] of [
+  ['user 없음', { rooms: [] }],
+  ['user null', { user: null, rooms: [] }],
+  ['user 숫자', { user: 0, rooms: [] }],
+] as const) {
+  test(`${shape} 폴링 응답은 로그인 입력·오류를 지우지 않는다`, async ({
+    page,
+  }) => {
+    const signedIn = { user: resetUser, nickname: resetNick, rooms: [] };
+    let answer: unknown = { user: '', rooms: [] };
+    await pauseBeforeLoad(page);
+    await page.route('**/api/meeting', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: answer });
+        return;
+      }
+      const type = (route.request().postDataJSON() as MeetingRequest).type;
+      if (type === 'signup') await route.fulfill({ json: signedIn });
+      else
+        await route.fulfill({ status: 400, json: { error: '참가 코드 오류' } });
+    });
+    await page.goto('/');
+    // The first GET answers signed out; later polls answer with the user.
+    await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+    answer = signedIn;
+    await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+    await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+    await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill(resetNick);
+    await page
+      .getByLabel('숫자 4자리 비밀번호', { exact: true })
+      .fill(resetPin);
+    await page.getByRole('button', { name: '회원가입', exact: true }).click();
+    await page.getByRole('button', { name: '코드로 참가' }).click();
+    await page.getByLabel('초대 코드', { exact: true }).fill(resetCode);
+    await page
+      .getByRole('button', { name: '모임 참가하기', exact: true })
+      .click();
+    await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+
+    answer = malformed;
+    await advanceToPoll(page);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      '처음 만나요!',
+    );
+    await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+      resetUser,
+    );
+    await expect(
+      page.getByPlaceholder('친구들이 알아볼 수 있는 이름'),
+    ).toHaveValue(resetNick);
+    await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+  });
+}

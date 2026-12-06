@@ -160,11 +160,11 @@ test('/?join=과 /?room=이 함께 있으면 참가 화면이 우선이다', asy
   }
 });
 
-// No kept entry: a join code left in the form still leads to the join screen
-// after signing in again, as before T4. The test server allows 50 sign-in or
+// No kept entry: logging out goes back to the login tab and clears a join code
+// left in the form (#34 D1). The test server allows 50 sign-in or
 // sign-up attempts per IP in 15 minutes (and 10 per account name); this test
 // uses two.
-test('보관한 진입 없이 다시 로그인하면 폼에 남은 참가 코드로 참가 화면을 이어 간다', async ({
+test('보관한 진입 없이 로그아웃하면 로그인 탭으로 가고 폼에 남았던 참가 코드를 비운다', async ({
   page,
   context,
   baseURL,
@@ -187,13 +187,14 @@ test('보관한 진입 없이 다시 로그인하면 폼에 남은 참가 코드
     .getByRole('button', { name: '로그아웃' })
     .click();
   await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    '반가워요!',
+  );
   await page.getByLabel('아이디', { exact: true }).fill(guest.name);
   await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(guest.pin);
   await page.getByRole('button', { name: '로그인', exact: true }).click();
-  await expect(page.locator('header b')).toHaveText('모임 참가');
-  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue(
-    'OLDCODE00000',
-  );
+  await page.getByRole('button', { name: '코드로 참가' }).click();
+  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue('');
 });
 
 // An empty join key still means "join and room together": room is dropped
@@ -362,6 +363,7 @@ test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로�
     .getByRole('button', { name: '로그아웃', exact: true })
     .click();
   await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+  await page.getByLabel('아이디', { exact: true }).fill('entry-user');
   await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1 })).toContainText('진입님');
@@ -369,6 +371,51 @@ test('보관한 /?room= 진입은 한 번만 쓰고 로그아웃 뒤 다시 로�
   await expect(page.locator('header b')).not.toHaveText(keptRoom.title);
   await expect(page).toHaveURL('/');
   expect(posts).toEqual(['login', 'logout', 'login']);
+});
+
+// #34 E4b: a code taken from an invite link is not left behind once the join
+// succeeds, so signing in again in the same tab lands on home.
+test('초대 링크로 참가한 뒤 로그아웃하고 다시 로그인하면 홈을 보이고 참가 코드는 비어 있다', async ({
+  page,
+}) => {
+  const posts: string[] = [];
+  let rooms: (typeof keptRoom)[] = [];
+  await pauseClock(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    const type = (route.request().postDataJSON() as { type: string }).type;
+    posts.push(type);
+    if (type === 'join') {
+      rooms = [keptRoom];
+      await route.fulfill({ json: { room: keptRoom } });
+    } else if (type === 'logout') await route.fulfill({ json: {} });
+    else await route.fulfill({ json: { ...keptList, rooms } });
+  });
+  await page.goto(`/?join=${keptRoom.code}`);
+  await signIn(page);
+  await expect(page.locator('header b')).toHaveText('모임 참가');
+  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue(
+    keptRoom.code,
+  );
+  await page
+    .getByRole('button', { name: '모임 참가하기', exact: true })
+    .click();
+  await expect(page.locator('header b')).toHaveText(keptRoom.title);
+  await page.getByRole('button', { name: '내 모임으로', exact: true }).click();
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: '내 계정', exact: true })
+    .getByRole('button', { name: '로그아웃', exact: true })
+    .click();
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue('');
+  await signIn(page);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('진입님');
+  await page.getByRole('button', { name: '코드로 참가' }).click();
+  await expect(page.getByLabel('초대 코드', { exact: true })).toHaveValue('');
+  expect(posts).toEqual(['login', 'join', 'logout', 'login']);
 });
 
 // The first replaceState(…, '/') throws once, as a browser may refuse it.
@@ -420,6 +467,66 @@ test('로그인 성공 뒤 /?room= 주소 정리가 실패해도 PIN을 비우�
   );
   expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
   await expect(page.locator('.toast')).toHaveCount(0);
+  expect(posts).toEqual(['login']);
+});
+
+// #34 E10·T5, mocked: a sign-in whose URL cleanup throws stays on the login
+// screen; the shown PIN goes back to hidden as well as empty. Shown again on
+// that signed-in screen, the next signed-out poll hides it (E3).
+test('비밀번호를 보인 채 로그인한 뒤 /?room= 주소 정리가 실패해도 비밀번호 칸은 비고 가려지며 다시 보인 채 세션이 끊기면 가린다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  const pin = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
+  const toggle = page.getByRole('button', {
+    name: '비밀번호 보기',
+    exact: true,
+  });
+  await page.getByLabel('아이디', { exact: true }).fill('entry-user');
+  await pin.fill('0739');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  // Booleans only: a failure must not print the PIN.
+  await expect
+    .poll(() =>
+      pin.evaluateAll((fields) =>
+        fields.map((field) => (field as HTMLInputElement).value === ''),
+      ),
+    )
+    .toEqual([true]);
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
+  );
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  expect(posts).toEqual(['login']);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const polled = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/meeting' &&
+      response.request().method() === 'GET',
+  );
+  await page.clock.runFor(4000);
+  await polled;
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue('');
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   expect(posts).toEqual(['login']);
 });
 

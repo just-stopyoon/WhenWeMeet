@@ -418,6 +418,25 @@ input[type='date']:focus {
 .field input::placeholder {
   color: #939daa;
 }
+.pin-field {
+  position: relative;
+  margin: 23px 0;
+}
+.pin-field .field {
+  margin: 0;
+}
+.pin-field input {
+  padding-right: 54px;
+}
+.pin-toggle {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+}
+.pin-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 0;
+}
 .field small {
   display: block;
   color: #8b95a1;

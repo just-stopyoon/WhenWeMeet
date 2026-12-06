@@ -194,6 +194,8 @@ npm run test:e2e
 계정·세션·시도 제한은 `tests/account-store.test.ts`, 만료 정리·모임 목록·행 읽기와 UPDATE는 `tests/room-store.test.ts`(node)에 있습니다. 두 시험은 D1 대신 `tests/support/sqlite-database.ts`(node:sqlite와 실제 마이그레이션)를 쓰며, 로컬·운영 D1 검증을 대신하지 않습니다.
 
 모임 링크의 형태·구성원·만료 판정은 `tests/room-entry.test.ts`(node)에 있습니다. 진입 흐름(로그인 전 보관, 로그인 실패 뒤 유지, 한 번만 소비, 초대 링크 우선)은 `tests/e2e/room-entry.spec.ts`(실제 API/D1와 모의 응답)에, 로그아웃 중복 방지는 `meeting-sync.spec.ts`에 있습니다.
+로그아웃 뒤 로그인 입력 초기화와 비밀번호 보기는 `signup.spec.ts`, 겹친 익명 응답과 새 입력 보존은 `meeting-sync.spec.ts`, 초대 코드 초기화와 재로그인은 `room-entry.spec.ts`에서 확인합니다.
+
 
 `initial-connection-mocked.spec.ts`는 초기 네트워크·HTTP·JSON 오류, 30초 제한, 취소를 무시한 지연 응답, 중복 재시도와 로그인/회원가입 후 초대 보존을 모의 응답으로 검사합니다. `initial-connection.spec.ts`는 첫 조회 실패만 주입한 뒤 실제 로컬 Workers/D1로 기존 세션·로그인·회원가입 및 참가 저장을 검사하며, 참가 실패 시 코드·URL 유지와 성공 후 새로고침도 확인합니다. 두 화면 크기의 오류·재시도·초대 코드 보존 캡처는 `outputs/verification/initial-connection-retry/`와 Playwright 첨부 자료에 저장합니다.
 
