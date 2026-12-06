@@ -1,0 +1,666 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mock, test, type TestContext } from 'node:test';
+import {
+  accountDeleteDeps,
+  deleteAccount,
+  type AccountDeleteDeps,
+} from '../lib/account-delete';
+import {
+  confirmAccount,
+  deleteAccountRows,
+  logIn,
+  sessionUser,
+  signUp,
+} from '../lib/account-store';
+import { newRoom, type Room } from '../lib/meeting';
+import { saveRoomAction } from '../lib/room-save';
+import { initialize, insertRoom, roomRowDeps } from '../lib/room-store';
+import type { SqlBatchDatabase } from '../lib/sql';
+import { sqliteDatabase } from './support/sqlite-database';
+
+// Issue #36 T6 (G7c): the account deletion flow on node:sqlite with the real
+// migrations. Other writes are put between the flow's reads and writes by
+// wrapping one dependency; each one runs to its end inside the wrapper, so no
+// test waits on a gate, and every test has a time limit. Salts, hashes,
+// tokens and table dumps are compared only as booleans (G8).
+
+type Sqlite = ReturnType<typeof sqliteDatabase>['sqlite'];
+
+// UTC 2099-01-19 16:00 = Korean 2099-01-20 01:00.
+const T0 = Date.parse('2099-01-19T16:00:00Z');
+const PIN = '4826';
+const OTHER_PIN = '1597';
+const IP = '198.51.100.9';
+const limit = { timeout: 10_000 };
+const loginError = '아이디 또는 비밀번호를 확인해 주세요.';
+const missingRoom = '모임을 찾을 수 없어요. 초대 코드를 확인해 주세요.';
+
+const sha256 = (text: string) =>
+  createHash('sha256').update(text).digest('hex');
+function fixClock(t: TestContext) {
+  mock.timers.enable({ apis: ['Date'], now: T0 });
+  t.after(() => mock.timers.reset());
+}
+// The error message of a rejected call, or '' when it resolved.
+const failure = (promise: Promise<unknown>) =>
+  promise.then(
+    () => '',
+    (error: unknown) => (error instanceof Error ? error.message : 'non-error'),
+  );
+async function join(
+  db: SqlBatchDatabase,
+  name: string,
+  pin = PIN,
+  nickname = name,
+) {
+  const made = await signUp(db, { name, pin, nickname, ip: IP });
+  if (made === 'duplicate') throw new Error('signUp returned duplicate');
+  return made.token;
+}
+const login = async (db: SqlBatchDatabase, name: string, pin = PIN) =>
+  (await logIn(db, { name, pin, ip: IP })).token;
+const confirm = (db: SqlBatchDatabase, name: string, pin = PIN) =>
+  confirmAccount(db, { name, pin, ip: IP });
+// A room in schedule from 2099-01-20 (Korean today) for 14 days.
+async function addRoom(
+  db: SqlBatchDatabase,
+  id: string,
+  members: string[],
+  change?: (room: Room) => void,
+) {
+  const room = newRoom(
+    id,
+    members[0]!,
+    '2099-01-20',
+    '2099-02-02',
+    4,
+    'all',
+    id,
+  );
+  room.members = [...members];
+  change?.(room);
+  await insertRoom(db, room);
+}
+const link = (id: string, author: string): Room['links'][number] => ({
+  id,
+  url: `https://example.com/${id}`,
+  name: id,
+  category: 'food',
+  author,
+});
+// Another member's ordinary room action, as the API route saves it.
+const act = (
+  db: SqlBatchDatabase,
+  user: string,
+  action: Parameters<typeof saveRoomAction>[2],
+) =>
+  saveRoomAction(
+    {
+      ...roomRowDeps(db, action),
+      dispatch: async () => {},
+      schedule: () => {},
+    },
+    user,
+    action,
+  );
+function stored(sqlite: Sqlite, id: string) {
+  const row = sqlite
+    .prepare('SELECT data, version FROM rooms WHERE id=?')
+    .get(id) as { data: string; version: number } | undefined;
+  return row && { room: JSON.parse(row.data) as Room, version: row.version };
+}
+const tables = [
+  'accounts',
+  'account_profiles',
+  'sessions',
+  'attempts',
+  'rooms',
+  'push_subscriptions',
+];
+const dump = (sqlite: Sqlite) =>
+  JSON.stringify(
+    tables.map((table) =>
+      sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1`).all(),
+    ),
+  );
+// Rows that name the account in the account tables.
+const accountRows = (sqlite: Sqlite, name: string) =>
+  Number(
+    (
+      sqlite
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM accounts WHERE name=?)
+            + (SELECT COUNT(*) FROM account_profiles WHERE account_id=?)
+            + (SELECT COUNT(*) FROM sessions WHERE name=?)
+            + (SELECT COUNT(*) FROM attempts WHERE key IN ('login-name:' || ?, 'action:' || ?)) AS n`,
+        )
+        .get(name, name, name, name, name) as { n: number }
+    ).n,
+  );
+const deliveryOff = { dispatch: async () => {}, schedule: () => {} };
+
+// Wraps the deps of one room: counts its reads and writes and awaits
+// `before(call)` before the n-th (from 1) call of `write` reaches the database.
+function hookRoom(
+  deps: AccountDeleteDeps,
+  roomId: string,
+  write: 'update' | 'remove',
+  before: (call: number) => Promise<void> | void,
+) {
+  const calls = { read: 0, update: 0, remove: 0 };
+  const hooked: AccountDeleteDeps = {
+    ...deps,
+    room: (id, account) => {
+      const room = deps.room(id, account);
+      if (id !== roomId) return room;
+      return {
+        ...room,
+        read: () => {
+          calls.read += 1;
+          return room.read();
+        },
+        update: async (row, updated) => {
+          calls.update += 1;
+          if (write === 'update') await before(calls.update);
+          return room.update(row, updated);
+        },
+        remove: async (row) => {
+          calls.remove += 1;
+          if (write === 'remove') await before(calls.remove);
+          return room.remove!(row);
+        },
+      };
+    },
+  };
+  return { deps: hooked, calls };
+}
+
+void test(
+  'I1 다른 구성원이 먼저 저장하면 다시 읽어 그 위에 정리한다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const { sqlite, db } = sqliteDatabase();
+    const token = await join(db, 'a');
+    await join(db, 'b');
+    await addRoom(db, 'r1', ['b', 'a']);
+    const key = await confirm(db, 'a');
+    const { deps, calls } = hookRoom(
+      accountDeleteDeps(db, deliveryOff),
+      'r1',
+      'update',
+      async (call) => {
+        if (call === 1)
+          await act(db, 'b', {
+            type: 'schedule',
+            roomId: 'r1',
+            slots: ['2099-01-21|점심'],
+          });
+      },
+    );
+    assert.equal(await deleteAccount(deps, key, token), 'deleted', '결과');
+    assert.equal(calls.update, 2, '갱신 2번(첫 번째는 version 충돌)');
+    assert.equal(calls.read, 2, '읽기 2번');
+    const after = stored(sqlite, 'r1')!;
+    assert.deepEqual(after.room.members, ['b'], '구성원');
+    assert.deepEqual(
+      after.room.responses,
+      { b: ['2099-01-21|점심'] },
+      '먼저 저장한 응답이 남음',
+    );
+    assert.equal(after.version, 2, 'version: 구성원 저장 1 + 정리 1');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
+
+void test(
+  'I2 정리 대상 조회 뒤 만료로 지워진 모임은 이미 정리됨으로 보고 다음 모임을 정리한다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const { sqlite, db } = sqliteDatabase();
+    const token = await join(db, 'a');
+    await join(db, 'b');
+    await addRoom(db, 'r1', ['b', 'a']);
+    await addRoom(db, 'r2', ['b', 'a']);
+    const key = await confirm(db, 'a');
+    const plain = accountDeleteDeps(db, deliveryOff);
+    const { deps, calls } = hookRoom(
+      {
+        ...plain,
+        roomIds: async (name) => {
+          const ids = await plain.roomIds(name);
+          // r1 ends today: the next initialize() deletes it (B18).
+          sqlite
+            .prepare('UPDATE rooms SET expires=? WHERE id=?')
+            .run('2099-01-20', 'r1');
+          await initialize(db);
+          return ids;
+        },
+      },
+      'r1',
+      'update',
+      () => {},
+    );
+    assert.equal(await deleteAccount(deps, key, token), 'deleted', '결과');
+    assert.equal(calls.read, 1, '만료된 r1: 읽기 1번');
+    assert.equal(calls.update + calls.remove, 0, '만료된 r1: 쓰기 0');
+    assert.equal(stored(sqlite, 'r1'), undefined, 'r1 행 없음');
+    assert.deepEqual(stored(sqlite, 'r2')!.room.members, ['b'], 'r2 정리됨');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
+
+void test(
+  'I3 혼자였던 모임에 참가가 먼저 성공하면 위임한 뒤 뺀다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const { sqlite, db } = sqliteDatabase();
+    const token = await join(db, 'a');
+    await join(db, 'b');
+    await addRoom(db, 'r1', ['a']);
+    const key = await confirm(db, 'a');
+    const { deps, calls } = hookRoom(
+      accountDeleteDeps(db, deliveryOff),
+      'r1',
+      'remove',
+      async (call) => {
+        if (call === 1) await act(db, 'b', { type: 'join', code: 'R1' });
+      },
+    );
+    assert.equal(await deleteAccount(deps, key, token), 'deleted', '결과');
+    assert.equal(calls.remove, 1, '삭제 시도 1번(version 충돌)');
+    assert.equal(calls.update, 1, '다시 읽은 뒤 갱신 1번');
+    const after = stored(sqlite, 'r1')!;
+    assert.equal(after.room.host, 'b', '방장 위임');
+    assert.deepEqual(after.room.members, ['b'], '구성원');
+    assert.equal(after.version, 2, 'version: 참가 1 + 정리 1');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
+
+void test(
+  'I4 모임 삭제가 먼저 끝나면 뒤이은 참가는 모임을 찾지 못한다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const { sqlite, db } = sqliteDatabase();
+    const token = await join(db, 'a');
+    await join(db, 'b');
+    await addRoom(db, 'r1', ['a']);
+    let deleted = '';
+    let updates = 0;
+    // b's join has read the row; the whole deletion runs before its UPDATE.
+    const action = { type: 'join', code: 'R1' };
+    const plain = roomRowDeps(db, action);
+    const error = await failure(
+      saveRoomAction(
+        {
+          ...plain,
+          update: async (row, updated) => {
+            updates += 1;
+            if (updates === 1)
+              deleted = await deleteAccount(
+                accountDeleteDeps(db, deliveryOff),
+                await confirm(db, 'a'),
+                token,
+              );
+            return plain.update(row, updated);
+          },
+          ...deliveryOff,
+        },
+        'b',
+        action,
+      ),
+    );
+    assert.equal(deleted, 'deleted', '탈퇴 결과');
+    assert.equal(error, missingRoom, '참가 실패 문구');
+    assert.equal(updates, 1, '참가 갱신 1번');
+    assert.equal(stored(sqlite, 'r1'), undefined, 'r1 행 없음');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
+
+void test(
+  'I5 같은 계정의 탈퇴 두 번이 순서가 엇갈려도 계정은 한 번 지워지고 둘 다 성공으로 끝난다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    // 'after ①': the second request runs right after the first one's step ①.
+    // 'in ②': it runs between the first one's read and UPDATE of r2.
+    for (const crossing of ['after ①', 'in ②'] as const) {
+      const { sqlite, db } = sqliteDatabase();
+      const first = await join(db, 'a');
+      const second = await login(db, 'a');
+      const bToken = await join(db, 'b');
+      await addRoom(db, 'r1', ['b', 'a']);
+      await addRoom(db, 'r2', ['b', 'a']);
+      const firstKey = await confirm(db, 'a');
+      const secondKey = await confirm(db, 'a');
+      const others = () =>
+        JSON.stringify([
+          sqlite.prepare("SELECT * FROM accounts WHERE name<>'a'").all(),
+          sqlite
+            .prepare("SELECT * FROM account_profiles WHERE account_id<>'a'")
+            .all(),
+          sqlite.prepare("SELECT * FROM sessions WHERE name<>'a'").all(),
+          sqlite
+            .prepare(
+              "SELECT * FROM attempts WHERE key NOT IN ('login-name:a','action:a')",
+            )
+            .all(),
+        ]);
+      const othersBefore = others();
+      const roomRows = () =>
+        Number(
+          (
+            sqlite.prepare('SELECT COUNT(*) AS n FROM rooms').get() as {
+              n: number;
+            }
+          ).n,
+        );
+      let secondResult = '';
+      const runSecond = async () => {
+        secondResult = await deleteAccount(
+          accountDeleteDeps(db, deliveryOff),
+          secondKey,
+          second,
+        );
+      };
+      const plain = accountDeleteDeps(db, deliveryOff);
+      const deps =
+        crossing === 'after ①'
+          ? {
+              ...plain,
+              deleteOtherSessions: async (
+                ...args: Parameters<AccountDeleteDeps['deleteOtherSessions']>
+              ) => {
+                await plain.deleteOtherSessions(...args);
+                await runSecond();
+              },
+            }
+          : hookRoom(plain, 'r2', 'update', async (call) => {
+              if (call === 1) await runSecond();
+            }).deps;
+      const firstResult = await deleteAccount(deps, firstKey, first);
+      assert.deepEqual(
+        [firstResult, secondResult].sort(),
+        ['conditionFailed', 'deleted'],
+        `${crossing}: 한 번만 삭제, 둘 다 200`,
+      );
+      assert.equal(accountRows(sqlite, 'a'), 0, `${crossing}: 계정 행 0`);
+      assert.equal(roomRows(), 2, `${crossing}: 모임 행 그대로 2`);
+      for (const id of ['r1', 'r2']) {
+        const after = stored(sqlite, id)!;
+        assert.deepEqual(
+          after.room.members,
+          ['b'],
+          `${crossing}: ${id} 구성원`,
+        );
+        assert.equal(after.version, 1, `${crossing}: ${id} 한 번만 정리`);
+      }
+      assert.equal(
+        others() === othersBefore,
+        true,
+        `${crossing}: 다른 계정 행 그대로(새 행 없음)`,
+      );
+      assert.equal(await sessionUser(db, bToken), 'b', `${crossing}: b 세션`);
+    }
+  },
+);
+
+void test(
+  'I6 같은 아이디로 다시 가입한 뒤 늦게 온 옛 계정의 탈퇴는 아무것도 지우지 않는다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    // '모임 있음' stops at step ②; '모임 없음' reaches step ③.
+    for (const rooms of ['모임 있음', '모임 없음'] as const) {
+      const { sqlite, db } = sqliteDatabase();
+      const oldToken = await join(db, 'a');
+      await join(db, 'b');
+      const oldKey = await confirm(db, 'a');
+      // The old account is gone (another request finished deleting it) ...
+      assert.equal(await deleteAccountRows(db, oldKey), 'deleted', '준비');
+      // ... and the same ID signed up again with two sessions.
+      const newToken = await join(db, 'a', OTHER_PIN);
+      const otherNewToken = await login(db, 'a', OTHER_PIN);
+      if (rooms === '모임 있음') {
+        await addRoom(db, 'r1', ['b']);
+        await act(db, 'a', { type: 'join', code: 'R1' });
+        await addRoom(db, 'r2', ['a'], (room) => {
+          room.links = [link('l1', 'a')];
+        });
+      }
+      const before = dump(sqlite);
+      const result = await deleteAccount(
+        accountDeleteDeps(db, deliveryOff),
+        oldKey,
+        oldToken,
+      );
+      assert.equal(result, 'conditionFailed', `${rooms}: 결과(200)`);
+      assert.equal(dump(sqlite) === before, true, `${rooms}: 모든 행 그대로`);
+      assert.equal(await sessionUser(db, newToken), 'a', `${rooms}: 새 세션`);
+      assert.equal(
+        await sessionUser(db, otherNewToken),
+        'a',
+        `${rooms}: 새 계정의 다른 세션`,
+      );
+      const counter = sqlite
+        .prepare('SELECT count FROM attempts WHERE key=?')
+        .get('login-name:a') as { count: number };
+      assert.equal(counter.count, 2, `${rooms}: 새 계정 login-name 카운터`);
+    }
+  },
+);
+
+void test(
+  'I7 모임 정리가 충돌을 다 쓰면 계정과 현재 세션을 남기고 다시 시도하면 끝난다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const { sqlite, db } = sqliteDatabase();
+    const current = await join(db, 'a');
+    const otherDevice = await login(db, 'a');
+    await join(db, 'b');
+    await addRoom(db, 'r1', ['b', 'a']);
+    await addRoom(db, 'r2', ['b', 'a']);
+    const key = await confirm(db, 'a');
+    const r2Before = stored(sqlite, 'r2')!;
+    // Another member saves r2 before every UPDATE of the flow.
+    const { deps, calls } = hookRoom(
+      accountDeleteDeps(db, deliveryOff),
+      'r2',
+      'update',
+      () => {
+        sqlite
+          .prepare('UPDATE rooms SET version=version+1 WHERE id=?')
+          .run('r2');
+      },
+    );
+    assert.equal(await deleteAccount(deps, key, current), 'exhausted', '결과');
+    assert.equal(calls.update, 8, 'r2 갱신 8번');
+    assert.deepEqual(stored(sqlite, 'r1')!.room.members, ['b'], 'r1 정리됨');
+    const r2 = stored(sqlite, 'r2')!;
+    assert.deepEqual(r2.room, r2Before.room, 'r2 내용 그대로');
+    assert.equal(r2.version, 8, 'r2 version은 다른 저장만큼');
+    assert.equal(await sessionUser(db, current), 'a', '현재 세션 남음');
+    assert.equal(
+      await sessionUser(db, otherDevice),
+      undefined,
+      '다른 기기 세션 0',
+    );
+    assert.equal(
+      sqlite.prepare("SELECT 1 FROM accounts WHERE name='a'").get() !==
+        undefined,
+      true,
+      '계정 남음',
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT 1 FROM account_profiles WHERE account_id='a'")
+        .get() !== undefined,
+      true,
+      '프로필 남음',
+    );
+    // The retry from the same session finishes what is left.
+    assert.equal(
+      await deleteAccount(accountDeleteDeps(db, deliveryOff), key, current),
+      'deleted',
+      '다시 시도 결과',
+    );
+    assert.deepEqual(stored(sqlite, 'r2')!.room.members, ['b'], 'r2 정리됨');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
+
+// Issue #36 I8·I9 (Q17): a login of the old account passed its PIN check;
+// `between` runs just before its session INSERT. The raw tokens the login
+// makes are recorded so the late token itself can be looked up.
+async function lateLogin(
+  t: TestContext,
+  sqlite: Sqlite,
+  db: SqlBatchDatabase,
+  between: () => Promise<void>,
+) {
+  const made: string[] = [];
+  const original = crypto.randomUUID.bind(crypto);
+  t.mock.method(crypto, 'randomUUID', () => {
+    const value = original();
+    made.push(value);
+    return value;
+  });
+  let calls = 0;
+  let inserted = '';
+  let tokenAtInsert = '';
+  let madeAtInsert = 0;
+  const hooked: SqlBatchDatabase = {
+    ...db,
+    prepare: (query) => {
+      const statement = db.prepare(query);
+      if (!query.startsWith('INSERT INTO sessions')) return statement;
+      return {
+        ...statement,
+        bind: (...values: unknown[]) => {
+          const bound = statement.bind(...values);
+          return {
+            ...bound,
+            run: async () => {
+              calls += 1;
+              inserted = String(values[0]);
+              // logIn makes no other UUID before its INSERT.
+              tokenAtInsert = made.join('');
+              madeAtInsert = made.length;
+              await between();
+              return bound.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  const error = await failure(logIn(hooked, { name: 'a', pin: PIN, ip: IP }));
+  t.mock.restoreAll();
+  return {
+    error,
+    calls,
+    token: tokenAtInsert,
+    // The recorded token is the one whose hash the INSERT carried.
+    tokenMatches: madeAtInsert === 2 && sha256(tokenAtInsert) === inserted,
+    sessions: Number(
+      (
+        sqlite
+          .prepare("SELECT COUNT(*) AS n FROM sessions WHERE name='a'")
+          .get() as { n: number }
+      ).n,
+    ),
+  };
+}
+
+async function checkControl(t: TestContext) {
+  const { sqlite, db } = sqliteDatabase();
+  await join(db, 'a');
+  sqlite.prepare("DELETE FROM sessions WHERE name='a'").run();
+  const control = await lateLogin(t, sqlite, db, async () => {});
+  assert.equal(control.calls, 1, '대조: 끼움 자리 1번');
+  assert.equal(control.error, '', '대조: 로그인 성공');
+  assert.equal(control.tokenMatches, true, '대조: 기록한 토큰이 INSERT의 토큰');
+  assert.equal(control.sessions, 1, '대조: 세션 1');
+  assert.equal(
+    await sessionUser(db, control.token),
+    'a',
+    '대조: 그 토큰으로 a',
+  );
+}
+
+void test(
+  'I8 비밀번호 확인을 마친 로그인이 탈퇴와 재가입 뒤에 세션을 만들려 하면 실패하고 새 계정은 그대로다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    await checkControl(t);
+    const { sqlite, db } = sqliteDatabase();
+    const oldToken = await join(db, 'a');
+    let newToken = '';
+    const late = await lateLogin(t, sqlite, db, async () => {
+      assert.equal(
+        await deleteAccount(
+          accountDeleteDeps(db, deliveryOff),
+          await confirm(db, 'a'),
+          oldToken,
+        ),
+        'deleted',
+        '끼운 탈퇴 결과',
+      );
+      newToken = await join(db, 'a', OTHER_PIN, '새 에이');
+    });
+    assert.equal(late.calls, 1, '끼움 자리 1번');
+    assert.equal(late.error, loginError, '실패 문구');
+    assert.equal(late.tokenMatches, true, '기록한 토큰이 INSERT의 토큰');
+    assert.equal(
+      await sessionUser(db, late.token),
+      undefined,
+      '늦은 토큰 무효',
+    );
+    assert.equal(late.sessions, 1, 'a의 세션은 새 계정의 1행뿐');
+    assert.equal(await sessionUser(db, newToken), 'a', '새 계정 세션');
+    const profile = sqlite
+      .prepare('SELECT nickname FROM account_profiles WHERE account_id=?')
+      .get('a') as { nickname: string };
+    assert.equal(profile.nickname, '새 에이', '새 계정 프로필');
+  },
+);
+
+void test(
+  'I9 비밀번호 확인을 마친 로그인이 탈퇴 뒤에 세션을 만들려 하면 실패한다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    await checkControl(t);
+    const { sqlite, db } = sqliteDatabase();
+    const oldToken = await join(db, 'a');
+    const late = await lateLogin(t, sqlite, db, async () => {
+      assert.equal(
+        await deleteAccount(
+          accountDeleteDeps(db, deliveryOff),
+          await confirm(db, 'a'),
+          oldToken,
+        ),
+        'deleted',
+        '끼운 탈퇴 결과',
+      );
+    });
+    assert.equal(late.calls, 1, '끼움 자리 1번');
+    assert.equal(late.error, loginError, '실패 문구');
+    assert.equal(late.tokenMatches, true, '기록한 토큰이 INSERT의 토큰');
+    assert.equal(
+      await sessionUser(db, late.token),
+      undefined,
+      '늦은 토큰 무효',
+    );
+    assert.equal(late.sessions, 0, '세션 0');
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+  },
+);
