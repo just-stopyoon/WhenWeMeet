@@ -648,3 +648,94 @@ for (const first of [0, 1]) {
     expect(held).toHaveLength(2);
   });
 }
+
+// #34 T4·E6, mocked: failures keep the tab, values and the shown PIN; a
+// successful sign-in then logout comes back hidden. displayPin matches the
+// screenshot value and is not an account credential.
+const displayPin = '0739';
+
+test('비밀번호를 보인 채 실패한 로그인·가입·통신은 탭·값·보기 상태를 지키고 성공 뒤 로그아웃하면 가린다', async ({
+  page,
+}) => {
+  const posts: string[] = [];
+  const replies: ((route: Route) => Promise<void>)[] = [
+    (route) => route.fulfill({ status: 400, json: { error: '로그인 실패' } }),
+    (route) => route.fulfill({ status: 409, json: { error: '가입 실패' } }),
+    (route) => route.abort(),
+    (route) =>
+      route.fulfill({
+        json: { user: resetUser, nickname: resetNick, rooms: [] },
+      }),
+    (route) => route.fulfill({ json: {} }),
+  ];
+  await pauseBeforeLoad(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as MeetingRequest).type);
+    await replies.shift()!(route);
+  });
+  await page.goto('/');
+  const id = page.getByLabel('아이디', { exact: true });
+  const nick = page.getByPlaceholder('친구들이 알아볼 수 있는 이름');
+  const pin = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
+  const toggle = page.getByRole('button', {
+    name: '비밀번호 보기',
+    exact: true,
+  });
+  const heading = page.getByRole('heading', { level: 1 });
+  const expectKept = async (signup: boolean, error: string | null) => {
+    await expect(heading).toContainText(signup ? '처음 만나요!' : '반가워요!');
+    await expect(id).toHaveValue(resetUser);
+    if (signup) await expect(nick).toHaveValue(resetNick);
+    await expect(pin).toHaveValue(displayPin);
+    await expect(pin).toHaveAttribute('type', 'text');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    if (error) await expect(page.locator('main .error')).toHaveText(error);
+    else await expect(page.locator('main .error')).toHaveCount(1);
+    await expect(
+      page.getByRole('button', {
+        name: signup ? '회원가입' : '로그인',
+        exact: true,
+      }),
+    ).toBeEnabled();
+  };
+
+  await id.fill(resetUser);
+  await pin.fill(displayPin);
+  await toggle.click();
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expectKept(false, '로그인 실패');
+
+  await page
+    .getByRole('button', { name: '처음이에요 · 회원가입', exact: true })
+    .click();
+  await nick.fill(resetNick);
+  await pin.fill(displayPin);
+  await toggle.click();
+  await page.getByRole('button', { name: '회원가입', exact: true }).click();
+  await expectKept(true, '가입 실패');
+  await page.getByRole('button', { name: '회원가입', exact: true }).click();
+  await expect.poll(() => posts.length).toBe(3);
+  await expectKept(true, null);
+
+  await page
+    .getByRole('button', { name: '이미 계정이 있어요 · 로그인', exact: true })
+    .click();
+  await pin.fill(displayPin);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(heading).toContainText(`${resetNick}님`);
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: '로그아웃' })
+    .click();
+  await expect(heading).toContainText('반가워요!');
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect(posts).toEqual(['login', 'signup', 'signup', 'login', 'logout']);
+});

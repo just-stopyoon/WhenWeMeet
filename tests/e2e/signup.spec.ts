@@ -93,3 +93,75 @@ test('회원가입 뒤 로그아웃하면 로그인 탭과 빈 입력으로 돌�
   await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
   await expect(nickField).toHaveValue('');
 });
+
+// #34 T1–T3·T6–T8, mocked: the show-PIN toggle in both tabs. displayPin matches
+// the screenshot value and is not an account credential.
+const displayPin = '0739';
+
+test('비밀번호 보기 토글은 두 탭에서 가림·보임을 바꾸고 포커스·입력값·Tab 순서를 지킨다', async ({
+  page,
+}) => {
+  let posts = 0;
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts++;
+    await route.fulfill({ status: 400, json: { error: '확인용 실패' } });
+  });
+  await page.goto('/');
+  const pin = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
+  const toggle = page.getByRole('button', {
+    name: '비밀번호 보기',
+    exact: true,
+  });
+  const expectShown = async (shown: boolean) => {
+    await expect(pin).toHaveAttribute('type', shown ? 'text' : 'password');
+    await expect(toggle).toHaveAttribute('aria-pressed', String(shown));
+    await expect(
+      toggle.locator(shown ? 'svg.lucide-eye-off' : 'svg.lucide-eye'),
+    ).toHaveCount(1);
+  };
+  for (const signup of [false, true]) {
+    const switchName = signup
+      ? '이미 계정이 있어요 · 로그인'
+      : '처음이에요 · 회원가입';
+    if (signup) {
+      await expectShown(true);
+      await page
+        .getByRole('button', { name: '처음이에요 · 회원가입', exact: true })
+        .click();
+      await expect(pin).toHaveValue('');
+      await page
+        .getByPlaceholder('친구들이 알아볼 수 있는 이름')
+        .fill('보기 확인');
+    }
+    await expectShown(false);
+    await page.getByLabel('아이디', { exact: true }).fill('toggle-user');
+    await pin.fill(displayPin);
+    await toggle.click();
+    await expectShown(true);
+    await expect(toggle).toBeFocused();
+    await toggle.press('Space');
+    await expectShown(false);
+    await expect(toggle).toBeFocused();
+    await toggle.press('Enter');
+    await expectShown(true);
+    await expect(toggle).toBeFocused();
+    await expect(pin).toHaveValue(displayPin);
+    expect(posts).toBe(signup ? 1 : 0);
+
+    await pin.focus();
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(
+      page.getByRole('button', { name: switchName, exact: true }),
+    ).toBeFocused();
+
+    await pin.press('Enter');
+    await expect(page.locator('main .error')).toHaveText('확인용 실패');
+    expect(posts).toBe(signup ? 2 : 1);
+  }
+});

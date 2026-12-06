@@ -76,7 +76,8 @@ export default function Home() {
     [error, setError] = useState(''),
     [input, setInput] = useState(''),
     [nick, setNick] = useState(''),
-    [pin, setPin] = useState('');
+    [pin, setPin] = useState(''),
+    [pinVisible, setPinVisible] = useState(false);
   const [name, setName] = useState(''),
     [start, setStart] = useState(today),
     [end, setEnd] = useState(addDays(today, 13)),
@@ -131,6 +132,7 @@ export default function Home() {
     setAccountId('');
     setNick('');
     setPin('');
+    setPinVisible(false);
     setError('');
     setCode('');
   }, []);
@@ -357,6 +359,7 @@ export default function Home() {
     if (!result) return;
     signedIn.current = true;
     setPin('');
+    setPinVisible(false);
     // A kept 모임 링크 decides; without one the existing rule stands.
     const entry = result.takeEntry();
     if (!entry) setView(code ? 'join' : 'home');
@@ -632,10 +635,13 @@ export default function Home() {
             onModeChange={() => {
               setSignup(!signup);
               setPin('');
+              setPinVisible(false);
               setError('');
             }}
             nick={nick}
             pin={pin}
+            pinVisible={pinVisible}
+            onPinVisibleChange={setPinVisible}
             error={error}
             onNickChange={setNick}
             onPinChange={setPin}

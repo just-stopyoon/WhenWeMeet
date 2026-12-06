@@ -470,6 +470,66 @@ test('로그인 성공 뒤 /?room= 주소 정리가 실패해도 PIN을 비우�
   expect(posts).toEqual(['login']);
 });
 
+// #34 E10·T5, mocked: a sign-in whose URL cleanup throws stays on the login
+// screen; the shown PIN goes back to hidden as well as empty. Shown again on
+// that signed-in screen, the next signed-out poll hides it (E3).
+test('비밀번호를 보인 채 로그인한 뒤 /?room= 주소 정리가 실패해도 비밀번호 칸은 비고 가려지며 다시 보인 채 세션이 끊기면 가린다', async ({
+  page,
+}) => {
+  const posts: unknown[] = [];
+  await pauseClock(page);
+  await failFirstUrlCleanup(page);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { user: '', rooms: [] } });
+      return;
+    }
+    posts.push((route.request().postDataJSON() as { type: string }).type);
+    await route.fulfill({ json: emptyList });
+  });
+  await page.goto(`/?room=${keptRoom.id}`);
+  const pin = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
+  const toggle = page.getByRole('button', {
+    name: '비밀번호 보기',
+    exact: true,
+  });
+  await page.getByLabel('아이디', { exact: true }).fill('entry-user');
+  await pin.fill('0739');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  // Booleans only: a failure must not print the PIN.
+  await expect
+    .poll(() =>
+      pin.evaluateAll((fields) =>
+        fields.map((field) => (field as HTMLInputElement).value === ''),
+      ),
+    )
+    .toEqual([true]);
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+    'entry-user',
+  );
+  expect(new URL(page.url()).searchParams.get('room')).toBe(keptRoom.id);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  expect(posts).toEqual(['login']);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const polled = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/meeting' &&
+      response.request().method() === 'GET',
+  );
+  await page.clock.runFor(4000);
+  await polled;
+  await expect(page.getByLabel('아이디', { exact: true })).toHaveValue('');
+  await expect(pin).toHaveAttribute('type', 'password');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect(posts).toEqual(['login']);
+});
+
 test('첫 조회 뒤 /?room= 주소 정리가 실패해도 다시 연결하면 그 링크를 다시 판정해 홈과 기존 토스트를 보인다', async ({
   page,
 }) => {
