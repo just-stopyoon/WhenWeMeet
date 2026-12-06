@@ -164,7 +164,9 @@ export default function Home() {
         setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
       }
       if (!snapshot.user) {
-        if (signedIn.current) {
+        // Only the contract's anonymous value ends the session; a poll answer
+        // missing user (or malformed) keeps the drafts (#34 review Spec 4).
+        if (snapshot.user === '' && signedIn.current) {
           signedIn.current = false;
           resetLoginForm();
         }

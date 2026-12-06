@@ -739,3 +739,61 @@ test('비밀번호를 보인 채 실패한 로그인·가입·통신은 탭·값
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   expect(posts).toEqual(['login', 'signup', 'signup', 'login', 'logout']);
 });
+
+// #34 review Spec 4, mocked: only the contract's anonymous user ('') ends the
+// session (covered by the session-end poll test above). An answer missing user,
+// or with null or a number, keeps the drafts. Such an answer also stops
+// polling (no user), so each shape gets its own page.
+for (const [shape, malformed] of [
+  ['user 없음', { rooms: [] }],
+  ['user null', { user: null, rooms: [] }],
+  ['user 숫자', { user: 0, rooms: [] }],
+] as const) {
+  test(`${shape} 폴링 응답은 로그인 입력·오류를 지우지 않는다`, async ({
+    page,
+  }) => {
+    const signedIn = { user: resetUser, nickname: resetNick, rooms: [] };
+    let answer: unknown = { user: '', rooms: [] };
+    await pauseBeforeLoad(page);
+    await page.route('**/api/meeting', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: answer });
+        return;
+      }
+      const type = (route.request().postDataJSON() as MeetingRequest).type;
+      if (type === 'signup') await route.fulfill({ json: signedIn });
+      else
+        await route.fulfill({ status: 400, json: { error: '참가 코드 오류' } });
+    });
+    await page.goto('/');
+    // The first GET answers signed out; later polls answer with the user.
+    await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
+    answer = signedIn;
+    await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+    await page.getByLabel('아이디', { exact: true }).fill(resetUser);
+    await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill(resetNick);
+    await page
+      .getByLabel('숫자 4자리 비밀번호', { exact: true })
+      .fill(resetPin);
+    await page.getByRole('button', { name: '회원가입', exact: true }).click();
+    await page.getByRole('button', { name: '코드로 참가' }).click();
+    await page.getByLabel('초대 코드', { exact: true }).fill(resetCode);
+    await page
+      .getByRole('button', { name: '모임 참가하기', exact: true })
+      .click();
+    await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+
+    answer = malformed;
+    await advanceToPoll(page);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(
+      '처음 만나요!',
+    );
+    await expect(page.getByLabel('아이디', { exact: true })).toHaveValue(
+      resetUser,
+    );
+    await expect(
+      page.getByPlaceholder('친구들이 알아볼 수 있는 이름'),
+    ).toHaveValue(resetNick);
+    await expect(page.locator('main .error')).toHaveText('참가 코드 오류');
+  });
+}
