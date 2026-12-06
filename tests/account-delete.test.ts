@@ -1293,3 +1293,40 @@ void test(
     assert.equal(app.logouts(), 1, '탈퇴 성공의 알림 해제 seam 1');
   },
 );
+
+// r2 Standards 1: the reverse order. A logout already sent wakes the queued
+// deletion before it clears the session, so the deletion is sent once and
+// the server's 401 decides (no new policy; recorded, not changed).
+void test(
+  'T7 보낸 로그아웃 뒤에 줄 선 탈퇴는 한 번 전송되고 401이면 signedOut이다',
+  limit,
+  async (t) => {
+    const app = await mountSync(t);
+    const answer = gate();
+    const requested: string[] = [];
+    meetingApiExports.meetingApi = async (payload?: { type: string }) => {
+      if (!payload) return { user: 'me', nickname: 'me', rooms: [] };
+      requested.push(payload.type);
+      await answer.opened;
+      return {};
+    };
+    meetingApiExports.postMeeting = async (payload: unknown) => {
+      app.sent.push(payload);
+      return { status: 401, error: '다시 로그인해 주세요.' };
+    };
+    const signingOut = app.seen.sync!.signOut(app.logout);
+    await until('로그아웃 전송', () => requested.length === 1);
+    const deleting = app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'me', pin: 'pin' },
+      () => true,
+      app.logout,
+    );
+    answer.open();
+    assert.equal(await signingOut, true, '로그아웃 결과');
+    assert.equal(await deleting, 'signedOut', '탈퇴 결과');
+    assert.equal(app.sent.length, 1, '탈퇴 요청 1');
+    assert.deepEqual(requested, ['logout'], '로그아웃 요청 1');
+    assert.equal(app.logouts(), 1, '로그아웃의 알림 해제 seam 1');
+    await until('익명 화면', () => app.seen.sync!.user === '');
+  },
+);

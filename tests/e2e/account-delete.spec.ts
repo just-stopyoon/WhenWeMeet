@@ -106,14 +106,17 @@ async function signedInPage(
   return page;
 }
 // The home heading also ends with loginTitle, so the empty ID field decides.
+// timeout is one deadline for all three checks (r2 Spec 3).
 async function loginScreen(page: Page, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  const left = () => ({ timeout: Math.max(1, end - Date.now()) });
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
     loginTitle,
-    { timeout },
+    left(),
   );
   const id = page.getByLabel('아이디', { exact: true });
-  await expect(id).toBeVisible();
-  await expect(id).toHaveValue('');
+  await expect(id).toBeVisible(left());
+  await expect(id).toHaveValue('', left());
 }
 
 // E4 (review 8): a page's GETs to the API, and its first anonymous answer.
@@ -133,18 +136,22 @@ const firstAnonymousGet = (page: Page) =>
       ((await response.json()) as { user?: unknown }).user === '',
     { timeout: 15_000 },
   );
-// That answer alone moves the page: the login screen shows before the next
-// 4-second poll, and no other GET went out after it.
-async function switchesOn(
-  page: Page,
-  first: Promise<unknown>,
-  seen: { gets: number },
-) {
-  await first;
-  const at = seen.gets;
-  await loginScreen(page, 3_000);
-  expect(seen.gets).toBe(at);
-  return at;
+// That answer alone moves the page: the login screen with its empty ID field
+// shows within 3 seconds of it, before the next 4-second poll, and no other
+// GET went out after it. Started before the deletion, so the count and the
+// deadline begin at that answer, not when the test gets round to it (r2
+// Spec 3); the caller awaits the result later.
+function switchesOn(page: Page, seen: { gets: number }) {
+  const watch = (async () => {
+    await firstAnonymousGet(page);
+    const at = seen.gets;
+    await loginScreen(page, 3_000);
+    expect(seen.gets).toBe(at);
+    return at;
+  })();
+  // Awaited later; until then a failure must not surface as unhandled.
+  watch.catch(() => undefined);
+  return watch;
 }
 
 test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기·다른 기기·배경 탭과 남은 친구 화면에 반영된다', async ({
@@ -223,7 +230,7 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
     expect(((await still.json()) as { user: string }).user).toBe(a.name);
 
     // C1: the right PIN signs this device out with the success toast.
-    const otherFirst = firstAnonymousGet(other);
+    const otherSwitch = switchesOn(other, otherGets);
     await pin.fill(PIN.a);
     await submit.click();
     await loginScreen(page);
@@ -232,7 +239,7 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
     expect(await unsubscribes(page)).toBe(1);
 
     // C12: the other device on its first anonymous poll; no success toast.
-    await switchesOn(other, otherFirst, otherGets);
+    await otherSwitch;
     await expect(other.locator('output.toast')).toHaveCount(0);
     // The friend's room keeps going without the deleted member.
     await expect(friend.getByText('1명 입장 · 총 3명')).toBeVisible({
@@ -251,7 +258,7 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
       `${aNick}님`,
     );
     expect(backgroundGets.gets).toBe(0);
-    const backgroundFirst = firstAnonymousGet(background);
+    const backgroundSwitch = switchesOn(background, backgroundGets);
     await background.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', {
         configurable: true,
@@ -259,9 +266,7 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
       });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(await switchesOn(background, backgroundFirst, backgroundGets)).toBe(
-      1,
-    );
+    expect(await backgroundSwitch).toBe(1);
   } finally {
     await Promise.all([deviceA, deviceA2, deviceB].map((c) => c.close()));
     await Promise.all([a, aOther, b].map((x) => x.request.dispose()));

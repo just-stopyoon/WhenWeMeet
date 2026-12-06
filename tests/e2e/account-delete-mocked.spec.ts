@@ -639,8 +639,49 @@ for (const [label, answer, message] of [
     // The list behind the sheet follows the check GET.
     await expect(page.getByText('left 모임')).toHaveCount(0);
     await expect(page.getByText('kept 모임')).toBeVisible();
+    await expect(toast(page)).toHaveCount(0);
     expect(await unsubscribes(page)).toBe(0);
     await retrySucceeds(page, api, dialog);
+  });
+
+// r2 Spec 2 controls: an empty list, and a stored room that leaves out the
+// optional fields, are usable answers, so the check GET applies them.
+function legacyRoom() {
+  const legacy: Partial<Room> = room('legacy');
+  for (const key of [
+    'regionRevision',
+    'date',
+    'confirmations',
+    'memberNames',
+    'region',
+    'tied',
+    'demo',
+  ] as const)
+    delete legacy[key];
+  return legacy as Room;
+}
+for (const [label, rooms, shown] of [
+  ['선택 필드를 생략한 모임', () => [legacyRoom()], 1],
+  ['빈 목록', () => [], 0],
+] as const)
+  test(`C8 확인 조회가 같은 계정의 ${label}이면 목록에 적용한다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(page, signedIn());
+    await openApp(page);
+    const dialog = await openDeleteSheet(page);
+    await pinOf(dialog).fill(PIN);
+    api.snapshot = signedIn(rooms());
+    api.answers.deleteAccount = { status: 409, json: { error: conflict } };
+    await submitOf(dialog).click();
+    await expect(dialog.getByRole('alert')).toHaveText(conflict);
+    await keepsPin(dialog);
+    await expect(page.getByText('kept 모임')).toHaveCount(0);
+    await expect(page.getByText('legacy 모임')).toHaveCount(shown);
+    await expect(page.locator('main h1')).toContainText(`${user}님`);
+    await expect(toast(page)).toHaveCount(0);
+    expect(api.gets).toBe(2);
+    expect(await unsubscribes(page)).toBe(0);
   });
 
 test('C8 409 뒤 확인 조회가 익명이면 로그인 화면으로 가고 다시 로그인을 안내한다', async ({
@@ -671,6 +712,7 @@ test('C9 응답이 끊기고 확인 조회가 같은 계정이면 시트에 연�
   await submitOf(dialog).click();
   await expect(dialog.getByRole('alert')).toHaveText(lost);
   await keepsPin(dialog);
+  await expect(toast(page)).toHaveCount(0);
   expect(api.gets).toBe(2);
   expect(await unsubscribes(page)).toBe(0);
   await retrySucceeds(page, api, dialog);
@@ -682,6 +724,9 @@ for (const [label, body] of [
   ['null', 'null'],
   ['배열', '[]'],
   ['오류 객체', '{"error":"x"}'],
+  // Other requests' success bodies (r2 Spec 1): only {} means deleted.
+  ['다른 요청의 room 응답', '{"room":null}'],
+  ['로그인 응답', JSON.stringify(signedIn())],
 ] as const)
   test(`F3 200 본문이 ${label}이면 확인 조회가 같은 계정일 때 시트에 연결 오류를 보이고 알림을 풀지 않는다`, async ({
     page,
@@ -706,6 +751,9 @@ for (const [label, body] of [
   ['null', 'null'],
   ['빈 객체', '{}'],
   ['목록 없는 계정', JSON.stringify({ user })],
+  // Rooms the screen cannot use (r2 Spec 2).
+  ['모임 null', JSON.stringify({ user, nickname: user, rooms: [null] })],
+  ['빈 모임', JSON.stringify({ user, nickname: user, rooms: [{}] })],
 ] as const)
   test(`F3 확인 조회 본문이 ${label}이면 시트에 오류를 보이고 계정·목록·알림을 그대로 둔다`, async ({
     page,

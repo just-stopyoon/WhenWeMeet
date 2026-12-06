@@ -85,6 +85,30 @@ function isSnapshot(value: unknown): value is MeetingSnapshot {
   );
 }
 
+// Every room has the fields the home list and the delete sheet read (r2 Spec
+// 2). Optional fields a stored room may leave out stay optional.
+function hasListRooms(snapshot: MeetingSnapshot) {
+  const strings = (value: unknown) =>
+    Array.isArray(value) && value.every((item) => typeof item === 'string');
+  return snapshot.rooms.every((value: unknown) => {
+    const room = value as Partial<Record<keyof Room, unknown>> | null;
+    return (
+      !!room &&
+      typeof room === 'object' &&
+      ['id', 'title', 'stage', 'start', 'end', 'host'].every(
+        (key) => typeof room[key as keyof Room] === 'string',
+      ) &&
+      typeof room.size === 'number' &&
+      (room.date === undefined || typeof room.date === 'string') &&
+      strings(room.members) &&
+      strings(room.attendees) &&
+      !!room.responses &&
+      typeof room.responses === 'object' &&
+      !Array.isArray(room.responses)
+    );
+  });
+}
+
 export function useMeetingSync({
   today,
   onInitialLoad,
@@ -387,7 +411,8 @@ export function useMeetingSync({
         snapshot = undefined;
       }
       // An unusable answer keeps the account, list and push as they are.
-      if (!isSnapshot(snapshot)) return { error: known || connectionLost };
+      if (!isSnapshot(snapshot) || !hasListRooms(snapshot))
+        return { error: known || connectionLost };
       if (snapshot.user === request.account) {
         replaceSession(snapshot);
         return { error: known || connectionLost };
