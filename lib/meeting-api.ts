@@ -37,3 +37,24 @@ export async function meetingApi(
     );
   return data as MeetingSnapshot | MeetingResponse;
 }
+
+// A POST whose status the caller judges itself (account deletion, issue #36
+// F3). null: no answer arrived or its body was not JSON.
+export async function postMeeting(
+  payload: MeetingRequest,
+): Promise<{ status: number; error?: string } | null> {
+  try {
+    const response = await fetch('/api/meeting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await response.json()) as Partial<MeetingError> | null;
+    return {
+      status: response.status,
+      error: typeof data?.error === 'string' ? data.error : undefined,
+    };
+  } catch {
+    return null;
+  }
+}

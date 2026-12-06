@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { meetingApi } from '../lib/meeting-api';
+import { meetingApi, postMeeting } from '../lib/meeting-api';
 import {
   decideEntry,
   readEntry,
@@ -51,6 +51,28 @@ type InitialLifecycle = {
 
 type SignInRequest = Extract<MeetingRequest, { type: 'login' | 'signup' }>;
 type Logout = <T>(sendLogout: () => Promise<T>) => Promise<T>;
+type DeleteAccountRequest = Extract<MeetingRequest, { type: 'deleteAccount' }>;
+// skipped: not sent (the sheet closed while a save ran). changed: the account
+// on screen is not (or no longer) the one asked for. signedOut and
+// unconfirmed: this tab has no session now. error: shown on the sheet.
+// other: deleted, but the screen already shows another account (C11).
+export type DeleteAccountResult =
+  | 'skipped'
+  | 'changed'
+  | 'deleted'
+  | 'other'
+  | 'signedOut'
+  | 'unconfirmed'
+  | { error: string };
+
+// Server answers of a deletion (issue #36 F3).
+const accountChanged = '로그인한 계정이 바뀌었어요. 다시 확인해 주세요.';
+const sheetErrors = new Set([
+  '비밀번호를 확인해 주세요.',
+  '아이디는 1~20자, 비밀번호는 숫자 4자리로 입력해 주세요.',
+  '시도가 너무 많아요. 15분 후 다시 시도해 주세요.',
+]);
+const connectionLost = '연결하지 못했어요. 다시 시도해 주세요.';
 
 export function useMeetingSync({
   today,
@@ -66,6 +88,8 @@ export function useMeetingSync({
   });
   const ready = initialLoad.status === 'ready';
   const [user, setUser] = useState('');
+  // The account on screen, for checks made after an await.
+  const userRef = useRef('');
   const [nickname, setNickname] = useState('');
   const [rooms, setRooms] = useState<Room[]>([]);
   // From the last signed-in response (load, poll, login, signup).
@@ -96,6 +120,7 @@ export function useMeetingSync({
   });
 
   const replaceSession = useCallback((snapshot: MeetingSnapshot) => {
+    userRef.current = snapshot.user;
     setUser(snapshot.user);
     setNickname(snapshot.nickname ?? snapshot.user);
     setRooms(snapshot.rooms);
@@ -108,6 +133,7 @@ export function useMeetingSync({
   const clearSession = useCallback(() => {
     setRooms([]);
     setPushPublicKey(undefined);
+    userRef.current = '';
     setUser('');
     setNickname('');
   }, []);
@@ -296,6 +322,67 @@ export function useMeetingSync({
     return true;
   }
 
+  // Account deletion (issue #36 G8). Like logout, a running save finishes
+  // first; then it is sent only if the sheet still wants it and the account
+  // on screen is the one asked for. Holding `pending` keeps polls and
+  // sign-ins out until the result (and its check read) is applied.
+  async function deleteAccount(
+    request: DeleteAccountRequest,
+    wanted: () => boolean,
+    logout: Logout,
+  ): Promise<DeleteAccountResult> {
+    while (pending.current)
+      await new Promise<void>((resume) => saveWaiters.current.push(resume));
+    if (!wanted()) return 'skipped';
+    if (request.account !== userRef.current) return 'changed';
+    pending.current = true;
+    generation.current++;
+    setBusy(true);
+    onSaveStart();
+    try {
+      const answer = await postMeeting(request);
+      const status = answer?.status;
+      const error = answer?.error;
+      if (status === 200) {
+        // C11 guard: unreachable while `pending` holds polls and sign-ins
+        // out, kept so a late answer never signs out another account.
+        if (userRef.current !== request.account) return 'other';
+        await logout(() => Promise.resolve());
+        setSession((value) => value + 1);
+        clearSession();
+        return 'deleted';
+      }
+      if (status === 401) {
+        clearSession();
+        return 'signedOut';
+      }
+      if (status === 400 && error === accountChanged) return 'changed';
+      if (status === 400 && error && sheetErrors.has(error)) return { error };
+      // 409, a masked 400 or an unknown result: one read decides.
+      const known = (status === 400 || status === 409) && error;
+      let snapshot: MeetingSnapshot;
+      try {
+        snapshot = await meetingApi();
+      } catch {
+        return { error: known || connectionLost };
+      }
+      if (snapshot.user === request.account) {
+        replaceSession(snapshot);
+        return { error: known || connectionLost };
+      }
+      if (!snapshot.user) {
+        clearSession();
+        return known ? 'signedOut' : 'unconfirmed';
+      }
+      replaceSession(snapshot);
+      return 'changed';
+    } finally {
+      pending.current = false;
+      setBusy(false);
+      for (const resume of saveWaiters.current.splice(0)) resume();
+    }
+  }
+
   return {
     ready,
     initialLoad,
@@ -308,6 +395,7 @@ export function useMeetingSync({
     send,
     signIn,
     signOut,
+    deleteAccount,
     session,
   };
 }

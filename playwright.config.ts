@@ -26,19 +26,31 @@ export default defineConfig({
       testMatch: 'api/**/*.spec.ts',
       testIgnore: 'api/account-delete.spec.ts',
     },
-    // `npm run test:all` runs this project in its own server and D1 so the
-    // shared-IP login limit (lib/account-store.ts) is not shared with the rest.
+    // `npm run test:all` runs the account-delete projects in their own server
+    // and D1 so the shared-IP login limit (lib/account-store.ts) is not shared
+    // with the rest.
     { name: 'api-account-delete', testMatch: 'api/account-delete.spec.ts' },
-    ...[360, 430].map((width) => ({
-      name: `chromium-${width}`,
-      testMatch: 'e2e/**/*.spec.ts',
-      use: {
+    ...[360, 430].flatMap((width) => {
+      const use = {
         browserName: 'chromium' as const,
         viewport: { width, height: 900 },
         isMobile: true,
         hasTouch: true,
-      },
-    })),
+      };
+      return [
+        {
+          name: `chromium-${width}`,
+          testMatch: 'e2e/**/*.spec.ts',
+          testIgnore: 'e2e/account-delete.spec.ts',
+          use,
+        },
+        {
+          name: `chromium-${width}-account-delete`,
+          testMatch: 'e2e/account-delete.spec.ts',
+          use,
+        },
+      ];
+    }),
   ],
   webServer: {
     command: 'node scripts/test-server.mjs',

@@ -12,7 +12,14 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const artifacts = join(root, 'test-artifacts');
 const bundles = [
   { name: 'main', projects: ['api', 'chromium-360', 'chromium-430'] },
-  { name: 'account-delete', projects: ['api-account-delete'] },
+  {
+    name: 'account-delete',
+    projects: [
+      'api-account-delete',
+      'chromium-360-account-delete',
+      'chromium-430-account-delete',
+    ],
+  },
 ];
 // Default locations written by Playwright and scripts/test-server.mjs; tests
 // read test-artifacts/server.log while their bundle runs.

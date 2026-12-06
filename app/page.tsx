@@ -77,7 +77,11 @@ export default function Home() {
     [input, setInput] = useState(''),
     [nick, setNick] = useState(''),
     [pin, setPin] = useState(''),
-    [pinVisible, setPinVisible] = useState(false);
+    [pinVisible, setPinVisible] = useState(false),
+    [sheetPinVisible, setSheetPinVisible] = useState(false),
+    [deleting, setDeleting] = useState(false);
+  // A second submit while the first deletion runs is ignored (C3).
+  const deletingRef = useRef(false);
   const [name, setName] = useState(''),
     [start, setStart] = useState(today),
     [end, setEnd] = useState(addDays(today, 13)),
@@ -103,6 +107,10 @@ export default function Home() {
   const sheetInputRef = useRef<HTMLInputElement>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const sheetWasOpen = useRef(false);
+  // Bumped whenever the open sheet changes: a deletion whose sheet was
+  // closed or switched meanwhile reports in a toast instead (C4·C5).
+  const sheetRun = useRef(0);
+  const lastSheet = useRef<Sheet>(null);
   // Read and written while handling responses, not during render: overlapping
   // polls can carry an old onRefresh, so only the first anonymous answer of a
   // signed-in session resets the login form (#34 G7).
@@ -193,6 +201,7 @@ export default function Home() {
     send,
     signIn,
     signOut,
+    deleteAccount,
     session,
   } = useMeetingSync({
     today,
@@ -232,6 +241,7 @@ export default function Home() {
   function setSheet(v: Sheet, trigger?: HTMLButtonElement) {
     if (v && !sheet) sheetOrigin.current = { trigger, context: sheetContext };
     setInput('');
+    setSheetPinVisible(false);
     setError('');
     changeSheet(v);
   }
@@ -254,6 +264,11 @@ export default function Home() {
     };
   }, [sheetOpen]);
   useLayoutEffect(() => {
+    const previous = lastSheet.current;
+    if (previous !== sheet) {
+      lastSheet.current = sheet;
+      sheetRun.current++;
+    }
     if (sheet) {
       sheetWasOpen.current = true;
       const dialog = dialogRef.current;
@@ -263,6 +278,11 @@ export default function Home() {
         // React's mount-time autoFocus runs while the dialog is still hidden.
         sheetInputRef.current?.focus({ preventScroll: true });
       }
+      // Back from 회원 탈퇴 to "내 계정": the row that opened it.
+      if (sheet === 'settings' && previous === 'deleteAccount')
+        dialog
+          .querySelector<HTMLButtonElement>('.menu-row.danger')
+          ?.focus({ preventScroll: true });
       // An internal sheet switch can remove the focused control.
       if (!dialog.contains(document.activeElement))
         dialog
@@ -542,6 +562,49 @@ export default function Home() {
     setView('login');
     setSheet(null);
   }
+  async function submitDeleteAccount() {
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    const run = sheetRun.current;
+    const stillOpen = () => sheetRun.current === run;
+    let result;
+    try {
+      result = await deleteAccount(
+        { type: 'deleteAccount', account: user, pin: input },
+        stillOpen,
+        push.logout,
+      );
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+    if (result === 'skipped') return;
+    // C11: the screen already belongs to another account; only the PIN goes.
+    if (result === 'other') return setInput('');
+    if (result === 'changed') {
+      setSheet(null);
+      setToast('로그인한 계정이 바뀌었어요. 다시 확인해 주세요.');
+      return;
+    }
+    if (typeof result === 'object') {
+      if (!stillOpen()) return setToast(result.error);
+      setError(result.error);
+      sheetInputRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    signedIn.current = false;
+    resetLoginForm();
+    setView('login');
+    setSheet(null);
+    setToast(
+      result === 'deleted'
+        ? '탈퇴했어요.'
+        : result === 'signedOut'
+          ? '다시 로그인해 주세요.'
+          : '탈퇴 결과를 확인하지 못했어요. 다시 로그인해 확인해 주세요.',
+    );
+  }
   const mine = rooms.filter((r) => r.members.includes(user) && !expired(r));
   if (initialLoad.status !== 'ready')
     return <ConnectionView state={initialLoad} onRetry={retryInitialLoad} />;
@@ -799,6 +862,11 @@ export default function Home() {
             dismissPushPrompt();
             setSheet(null);
           }}
+          rooms={mine}
+          pinVisible={sheetPinVisible}
+          onPinVisibleChange={setSheetPinVisible}
+          deleting={deleting}
+          onDeleteAccount={submitDeleteAccount}
         />
       </div>
     </>

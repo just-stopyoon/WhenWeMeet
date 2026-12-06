@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { mock, test, type TestContext } from 'node:test';
+import { createElement, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { useMeetingSync } from '../hooks/use-meeting-sync';
 import {
   accountDeleteDeps,
   deleteAccount,
@@ -1063,5 +1067,137 @@ void test(
     for (const id of ['r1', 'r2'])
       assert.deepEqual(stored(sqlite, id)!.room.members, ['b'], `${id} 구성원`);
     assert.equal(await sessionUser(db, bToken), 'b', 'b 세션');
+  },
+);
+
+// Issue #36 T7 (review B): the screen's deletion through the real
+// useMeetingSync. The screen cannot make the account on screen differ from
+// the one being deleted right before sending (a running save holds polls and
+// sign-ins), so these tests ask for another account than the signed-in one.
+// Only the browser globals the hook reads and the two request seams
+// (`meetingApi`, `postMeeting`, read from the module's exports on every call)
+// are fake.
+const meetingApiExports = createRequire(__filename)('../lib/meeting-api') as {
+  meetingApi: unknown;
+  postMeeting: unknown;
+};
+type Sync = ReturnType<typeof useMeetingSync>;
+const noop = () => {};
+
+async function mountSync(t: TestContext) {
+  const page = {
+    nodeType: 9,
+    visibilityState: 'visible',
+    activeElement: null,
+    body: null,
+    defaultView: globalThis,
+    addEventListener: noop,
+    removeEventListener: noop,
+  };
+  const globals: Record<string, unknown> = {
+    window: globalThis,
+    document: page,
+    HTMLIFrameElement: class {},
+    location: { search: '' },
+    history: { replaceState: noop },
+  };
+  for (const [name, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+  const real = { ...meetingApiExports };
+  const sent: unknown[] = [];
+  meetingApiExports.meetingApi = () =>
+    Promise.resolve({ user: 'me', nickname: 'me', rooms: [] });
+  meetingApiExports.postMeeting = (payload: unknown) => {
+    sent.push(payload);
+    return Promise.resolve({ status: 200 });
+  };
+  const seen: { sync?: Sync } = {};
+  function App() {
+    const sync = useMeetingSync({
+      today: '2099-01-20',
+      onInitialLoad: noop,
+      onRefresh: noop,
+      onPollError: noop,
+      onSaveStart: noop,
+      onSaveError: noop,
+    });
+    useEffect(() => {
+      seen.sync = sync;
+    });
+    return null;
+  }
+  const container = {
+    nodeType: 1,
+    tagName: 'DIV',
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    textContent: '',
+    ownerDocument: page,
+    addEventListener: noop,
+    removeEventListener: noop,
+  };
+  const root = createRoot(container as unknown as Element);
+  root.render(createElement(App));
+  t.after(() => {
+    root.unmount();
+    Object.assign(meetingApiExports, real);
+  });
+  await until('처음 조회로 me 로그인', () => seen.sync?.user === 'me');
+  let logouts = 0;
+  const logout = <T>(send: () => Promise<T>) => {
+    logouts++;
+    return send();
+  };
+  return { seen, sent, logout, logouts: () => logouts };
+}
+
+async function until(condition: string, done: () => boolean) {
+  for (let waited = 0; waited < 2000 && !done(); waited += 5)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(done(), true, `전제 미충족: ${condition}`);
+}
+
+void test(
+  'T7 C7 전송 직전: 화면 계정이 아닌 계정의 탈퇴는 요청 없이 끝나고 화면 계정과 알림을 그대로 둔다',
+  limit,
+  async (t) => {
+    const app = await mountSync(t);
+    const result = await app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'other', pin: 'pin' },
+      () => true,
+      app.logout,
+    );
+    assert.equal(result, 'changed', '결과');
+    assert.equal(app.sent.length, 0, '탈퇴 요청 0');
+    assert.equal(app.logouts(), 0, '알림 해제 seam 0');
+    assert.equal(app.seen.sync!.user, 'me', '화면 계정 그대로');
+    assert.equal(app.seen.sync!.busy, false, '저장 중 표시 없음');
+
+    // Control: the signed-in account is sent once and the session ends.
+    const done = await app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'me', pin: 'pin' },
+      () => true,
+      app.logout,
+    );
+    assert.equal(done, 'deleted', '대조 결과');
+    assert.equal(app.sent.length, 1, '대조 탈퇴 요청 1');
+    assert.equal(app.logouts(), 1, '대조 알림 해제 seam 1');
+    await until('세션 비움', () => app.seen.sync!.user === '');
+  },
+);
+
+void test(
+  'T7 C4: 보내기 전에 시트가 닫혔으면 요청 없이 끝나고 화면 계정을 그대로 둔다',
+  limit,
+  async (t) => {
+    const app = await mountSync(t);
+    const result = await app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'me', pin: 'pin' },
+      () => false,
+      app.logout,
+    );
+    assert.equal(result, 'skipped', '결과');
+    assert.equal(app.sent.length, 0, '탈퇴 요청 0');
+    assert.equal(app.logouts(), 0, '알림 해제 seam 0');
+    assert.equal(app.seen.sync!.user, 'me', '화면 계정 그대로');
   },
 );

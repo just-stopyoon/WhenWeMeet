@@ -9,6 +9,7 @@ export type Sheet =
   | 'link'
   | 'addRegion'
   | 'attendees'
-  | 'push';
+  | 'push'
+  | 'deleteAccount';
 export type OpenSheet = (sheet: Sheet, trigger?: HTMLButtonElement) => void;
 export type LinkCategory = Room['links'][number]['category'];
