@@ -9,7 +9,7 @@
 - 새 모의 시험(폭마다 3개): 방문 → 홈 → 409·가린 400 → 같은 계정 확인 조회에서 방문한 모임이 빠짐(시트·입력·포커스 유지, 재시도 성공), 방문한 모임의 일정 응답이 숫자인 확인 조회(목록·시트·알림 유지, 재시도 성공). 목록은 368 → 374개(`main` 363, `account-delete` 11)입니다.
 - 반영 전 코드(`f077836`, 360)에서 새 시험 3개가 예정한 단언(`alert` 없음)에서 실패했습니다. 손상 응답 사례의 trace에는 `includes is not a function` TypeError가 있었습니다.
 - 반영 뒤 로컬 부분 실행: `npm run typecheck`·`npm run lint:all` 통과, `npm test` 460개 통과, 탈퇴 모의 시험(360·430) 86개 통과, 실제 탈퇴 화면 시험(두 탈퇴 프로젝트) 4개 통과, 영향 화면 시험 8파일(360·430) 148개 통과. 방 전용 시트의 기존 닫기 동작은 `sheet-focus-mocked`의 "폴링에서 열린 모임이 사라지면 시트를 닫고…"(모임 관리 시트)와 "폴링으로 날짜 revision이 바뀌면 …"(설정·지역 추가 시트)가 두 폭에서 통과해 대조했습니다.
-- 전체 VERIFY와 변경 후 최종 촬영은 감독이 이 절에 더합니다.
+- 최종 로컬 전체 검사(깨끗한 `6a63748`): `VERIFY result=PASS scope=all checks=3 failed=0`. typecheck·lint:all·test:all 모두 종료 0입니다. 단위 460/460, Playwright main 363/363·account-delete 11/11이며 실패·건너뜀·flaky는 0입니다. 기준 M0보다 단위 59개·Playwright 97개 늘었습니다. 로그는 `.utmp/final-verify-36/20261207T051924-d03fd7c1b2f9/`입니다.
 
 ### #36 기준 실측(T1, 시작 `7d54c77` 임시 워크트리)
 
@@ -36,7 +36,7 @@
 
 - 기준 `7d54c77`: Chromium은 `.utmp/screens/before-off/`, WebKit은 `.utmp/screens/before-webkit/`, 다섯 크기(360×900·430×900·240×600·287×600·360×640) S1입니다. 처음 기준 촬영의 실패와 알림 off 대역·WebKit 전역 준비는 위 T8 절에 있습니다.
 - 변경 후 `f1b4247`: `.utmp/screens/after-f1b4247/`, 로그 10 passed(두 엔진 × 다섯 크기). S1–S5와 비활성 로그아웃 60장, 크기별 비교 5장입니다.
-- 촬영·비교 명령은 실제 기준 원본과 변경 후 HEAD를 쓰도록 고쳤습니다. `.utmp/screens/run-both.sh after`가 깨끗한 HEAD를 `after-scene.config.ts`로 `after-<HEAD>/`에 찍고, `make_compare.py`로 두 엔진·다섯 크기 비교를 만듭니다. `run-both.sh before <커밋>`은 기준을 다시 찍을 때 씁니다. 바꾼 비교 명령으로 `after-f1b4247`의 비교 5장 구성(엔진 2행 × 기준 S1·변경 후 S1–S5·비활성 로그아웃)을 다시 만들 수 있음을 작업 폴더에서 확인했습니다. 이번 반영 뒤의 촬영은 감독이 합니다.
+- 촬영·비교 명령은 실제 기준 원본과 변경 후 HEAD를 쓰도록 고쳤습니다. `.utmp/screens/run-both.sh after`가 깨끗한 HEAD를 `after-scene.config.ts`로 `after-<HEAD>/`에 찍고, `make_compare.py`로 두 엔진·다섯 크기 비교를 만듭니다. `run-both.sh before <커밋>`은 기준을 다시 찍을 때 씁니다. 바꾼 비교 명령으로 `after-f1b4247`의 비교 5장 구성(엔진 2행 × 기준 S1·변경 후 S1–S5·비활성 로그아웃)을 다시 만들 수 있음을 작업 폴더에서 확인했습니다. 최종 반영 후 감독이 같은 명령으로 깨끗한 `6a63748`을 촬영했습니다. Chromium·WebKit 다섯 크기에서 10/10 통과했고, 정상 UI를 합성 입력으로 조작해 포커스·취소·오류·성공과 전송 중 로그아웃 비활성을 확인했습니다. 장면 60장과 비교 5장은 `.utmp/screens/after-6a63748/`, 로그는 `.utmp/screens/after-6a63748.log`입니다. 사용자 화면 판정은 대기 중입니다.
 
 ### 자동 검증 공백(#36 전체)
 
