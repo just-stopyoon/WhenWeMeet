@@ -29,6 +29,18 @@ function updateConfirmationStage(r: Room) {
   )
     r.stage = 'region';
 }
+// Leaving a room (remove) and account deletion share this cleanup.
+function dropMember(r: Room, member: string): Room {
+  r.members = r.members.filter((m) => m !== member);
+  r.attendees = r.attendees.filter((m) => m !== member);
+  delete r.responses[member];
+  delete r.votes[member];
+  delete r.confirmations?.[member];
+  delete r.emails[member];
+  if (r.stage === 'confirm') updateConfirmationStage(r);
+  else if (r.stage === 'region') return tallyRegion(r);
+  return r;
+}
 export function applyAction(
   source: Room,
   user: string,
@@ -162,15 +174,7 @@ export function applyAction(
         member !== r.host && r.members.includes(member),
         '방장은 먼저 방장을 넘겨 주세요.',
       );
-      r.members = r.members.filter((m) => m !== member);
-      r.attendees = r.attendees.filter((m) => m !== member);
-      delete r.responses[member];
-      delete r.votes[member];
-      delete r.confirmations?.[member];
-      delete r.emails[member];
-      if (r.stage === 'confirm') updateConfirmationStage(r);
-      else if (r.stage === 'region') return tallyRegion(r);
-      break;
+      return dropMember(r, member);
     }
     case 'close':
       host();
@@ -203,4 +207,20 @@ export function applyAction(
       fail('지원하지 않는 작업이에요.');
   }
   return r;
+}
+
+// Account deletion (issue #36 G4): removes `id` from one room, or returns null
+// when the room should be deleted. Unlike applyAction() it also runs on closed
+// rooms and is never reachable as a client action.
+export function withoutAccount(source: Room, id: string): Room | null {
+  const r: Room = structuredClone(source);
+  for (const link of r.links) if (link.author === id) delete link.author;
+  if (!r.members.includes(id)) return r;
+  if (r.host === id) {
+    const next = r.members.find((m) => m !== id);
+    if (next === undefined) return null;
+    r.host = next;
+  }
+  // A closed room keeps its stage: dropMember only recalculates confirm/region.
+  return dropMember(r, id);
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addDays, newRoom, type Room } from '../lib/meeting';
 import { applyAction } from '../lib/room-actions';
+import { withoutAccount } from '../lib/room-actions';
 import { expiresOn } from '../lib/room-rules';
 
 const slot = '2099-01-01|점심';
@@ -272,4 +273,325 @@ void test('날짜 재선택 후에도 이전 지역 회차와 revision 투표를
         }),
       /지난 회차의 투표/,
     );
+});
+
+// Issue #36 T1: withoutAccount (회원 탈퇴의 모임 정리) rules 1–6.
+type Link = Room['links'][number];
+type Kind =
+  | 'schedule'
+  | 'date'
+  | 'confirm2'
+  | 'confirm1'
+  | 'region'
+  | 'tie'
+  | 'final'
+  | 'closed';
+const kinds: Kind[] = [
+  'schedule',
+  'date',
+  'confirm2',
+  'confirm1',
+  'region',
+  'tie',
+  'final',
+  'closed',
+];
+const othersOf = (target: string) => members.filter((m) => m !== target);
+const link = (id: string, author: string): Link => ({
+  id,
+  author,
+  url: `https://example.com/${id}`,
+  name: id,
+  category: 'food',
+});
+const withoutAuthor = (l: Link): Link => {
+  const copy = { ...l };
+  delete copy.author;
+  return copy;
+};
+const minus = <T>(record: Record<string, T>, key: string) =>
+  Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+// A room of `kind` where `target` is a member; the links of the two others
+// stay, and `authored` adds one link by `target`.
+function cleanupRoom(kind: Kind, target: string, authored: boolean): Room {
+  const [first, second] = othersOf(target);
+  const base = room({
+    emails: Object.fromEntries(members.map((m) => [m, `${m}@example.com`])),
+    links: [
+      link('l1', first),
+      ...(authored ? [link('l2', target)] : []),
+      link('l3', second),
+    ],
+  });
+  switch (kind) {
+    case 'schedule':
+    case 'date':
+      return { ...base, stage: kind, date: undefined };
+    case 'confirm2':
+      return {
+        ...base,
+        confirmations: { [first]: true, [second]: true },
+        attendees: members.filter((m) => m !== target),
+      };
+    case 'confirm1':
+      return {
+        ...base,
+        confirmations: { [first]: true, [second]: false },
+        attendees: [first],
+      };
+    case 'region':
+      return {
+        ...base,
+        stage: 'region',
+        attendees: [...members],
+        votes: { [first]: ['연남'], [second]: ['연남'] },
+      };
+    case 'tie':
+      return {
+        ...base,
+        stage: 'tie',
+        attendees: [...members],
+        tied: ['연남', '건대, 성수'],
+        votes: {
+          [first]: ['연남'],
+          [second]: ['건대, 성수'],
+          [target]: ['연남'],
+        },
+      };
+    case 'final':
+      return {
+        ...base,
+        stage: 'final',
+        region: '연남',
+        tied: ['연남'],
+        attendees: [...members],
+        votes: Object.fromEntries(members.map((m) => [m, ['연남']])),
+      };
+    case 'closed':
+      return {
+        ...base,
+        stage: 'closed',
+        confirmations: { [first]: true, [second]: true },
+        attendees: [],
+      };
+  }
+}
+// Stage and attendees after `target` leaves a cleanupRoom(kind) room.
+function expectedAfter(kind: Kind, target: string) {
+  const others = othersOf(target);
+  switch (kind) {
+    case 'schedule':
+    case 'date':
+    case 'closed':
+      return { stage: kind, attendees: [] };
+    case 'confirm2':
+      return { stage: 'region', attendees: others };
+    case 'confirm1':
+      return { stage: 'confirm', attendees: [others[0]] };
+    case 'region':
+      return {
+        stage: 'final',
+        attendees: others,
+        region: '연남',
+        tied: ['연남'],
+      };
+    case 'tie':
+    case 'final':
+      return { stage: kind, attendees: others };
+  }
+}
+const changedKeys = new Set([
+  'members',
+  'host',
+  'attendees',
+  'responses',
+  'votes',
+  'confirmations',
+  'emails',
+  'links',
+  'stage',
+  'region',
+  'tied',
+]);
+const untouched = (r: Room) =>
+  Object.fromEntries(Object.entries(r).filter(([k]) => !changedKeys.has(k)));
+
+for (const kind of kinds) {
+  void test(`회원 탈퇴 정리(${kind}): 구성원·방장이면 나가기 규칙으로 빼고 링크 작성자만 지우며 혼자인 방장이면 null`, () => {
+    for (const target of ['다른친구', '방장'])
+      for (const authored of [false, true]) {
+        const label = `${target} authored=${authored}`;
+        const source = cleanupRoom(kind, target, authored);
+        const original = structuredClone(source);
+        const result = withoutAccount(source, target);
+        assert.ok(result, label);
+        assert.deepEqual(source, original, `${label} 입력 그대로`);
+        const expected = expectedAfter(kind, target);
+        assert.deepEqual(result.members, othersOf(target), label);
+        assert.equal(result.host, target === '방장' ? '친구' : '방장', label);
+        assert.equal(result.stage, expected.stage, label);
+        assert.deepEqual(result.attendees, expected.attendees, label);
+        assert.equal(result.region, expected.region ?? source.region, label);
+        assert.deepEqual(result.tied, expected.tied ?? source.tied, label);
+        assert.deepEqual(result.responses, minus(source.responses, target));
+        assert.deepEqual(result.votes, minus(source.votes, target), label);
+        assert.deepEqual(result.emails, minus(source.emails, target), label);
+        assert.deepEqual(
+          result.confirmations,
+          minus(source.confirmations ?? {}, target),
+          label,
+        );
+        assert.deepEqual(
+          result.links,
+          source.links.map((l) => (l.author === target ? withoutAuthor(l) : l)),
+          label,
+        );
+        assert.equal(
+          result.links.some(
+            (l) => Object.hasOwn(l, 'author') && l.author === target,
+          ),
+          false,
+          label,
+        );
+        assert.deepEqual(untouched(result), untouched(source), label);
+
+        const alone = {
+          ...cleanupRoom(kind, '방장', authored),
+          members: ['방장'],
+        };
+        assert.equal(
+          withoutAccount(alone, '방장'),
+          null,
+          `${kind} 혼자인 방장`,
+        );
+      }
+  });
+}
+
+void test('회원 탈퇴 정리: 비방장·진행 중·링크 비작성자이면 결과가 기존 remove와 같다', () => {
+  const legacy = cleanupRoom('schedule', '다른친구', false);
+  delete legacy.confirmations;
+  const sources = [
+    ...kinds
+      .filter((kind) => kind !== 'closed')
+      .map((kind) => cleanupRoom(kind, '다른친구', false)),
+    legacy,
+  ];
+  for (const source of sources)
+    assert.deepEqual(
+      withoutAccount(source, '다른친구'),
+      applyAction(source, '다른친구', { type: 'remove', member: '다른친구' }),
+      source.stage,
+    );
+});
+
+void test('회원 탈퇴 정리: 기존 remove가 거절하는 종료된 모임에서도 구성원을 빼고 단계는 그대로다', () => {
+  const source = cleanupRoom('closed', '다른친구', true);
+  assert.throws(
+    () =>
+      applyAction(source, '다른친구', { type: 'remove', member: '다른친구' }),
+    /종료된 모임/,
+  );
+  const result = withoutAccount(source, '다른친구');
+  assert.equal(result?.stage, 'closed');
+  assert.deepEqual(result?.members, ['방장', '친구']);
+  assert.deepEqual(result?.attendees, [], '참석자를 다시 계산하지 않음');
+});
+
+void test('회원 탈퇴 정리: 참조가 없으면 같은 내용이다', () => {
+  const legacyLink = withoutAuthor(link('l9', '방장'));
+  for (const source of [
+    cleanupRoom('final', '다른친구', true),
+    cleanupRoom('closed', '다른친구', true),
+    { ...cleanupRoom('final', '다른친구', false), links: [legacyLink] },
+  ])
+    assert.deepEqual(withoutAccount(source, '외부인'), source, source.stage);
+});
+
+void test('회원 탈퇴 정리: 나간·강퇴된 모임에 링크만 남았으면 작성자만 지우고 다른 필드·단계는 그대로다', () => {
+  const source = cleanupRoom('final', '다른친구', true);
+  const left = applyAction(source, '다른친구', {
+    type: 'remove',
+    member: '다른친구',
+  });
+  const kicked = applyAction(
+    applyAction(source, '방장', { type: 'remove', member: '다른친구' }),
+    '방장',
+    { type: 'close' },
+  );
+  for (const [label, current] of [
+    ['나간 final', left],
+    ['강퇴된 closed', kicked],
+  ] as const) {
+    assert.equal(current.members.includes('다른친구'), false, label);
+    assert.equal(
+      current.links.some((l) => l.author === '다른친구'),
+      true,
+      `${label} 준비: 작성자 남음`,
+    );
+    const original = structuredClone(current);
+    assert.deepEqual(
+      withoutAccount(current, '다른친구'),
+      {
+        ...current,
+        links: current.links.map((l) =>
+          l.author === '다른친구' ? withoutAuthor(l) : l,
+        ),
+      },
+      label,
+    );
+    assert.deepEqual(current, original, `${label} 입력 그대로`);
+  }
+});
+
+void test('회원 탈퇴 정리: 방장이면 members에서 그 ID를 뺀 첫 사람이 방장이 된다', () => {
+  const result = withoutAccount(
+    room({
+      stage: 'schedule',
+      members: ['다른친구', '방장', '친구'],
+      host: '방장',
+    }),
+    '방장',
+  );
+  assert.equal(result?.host, '다른친구');
+  assert.deepEqual(result?.members, ['다른친구', '친구']);
+});
+
+void test('권한 짝: 구성원의 deleteLink는 링크 author가 그 ID면 허용, 없으면 거절이고 방장은 둘 다 허용', () => {
+  const authored = cleanupRoom('final', '다른친구', true);
+  const authorless = {
+    ...authored,
+    links: authored.links.map((l) => (l.id === 'l2' ? withoutAuthor(l) : l)),
+  };
+  const deleteL2 = { type: 'deleteLink', id: 'l2' };
+  assert.deepEqual(
+    applyAction(authored, '다른친구', deleteL2).links.map((l) => l.id),
+    ['l1', 'l3'],
+    '작성자 있음: 허용',
+  );
+  assert.throws(
+    () => applyAction(authorless, '다른친구', deleteL2),
+    /지금은 이 작업을 할 수 없어요/,
+    '작성자 없음: 거절',
+  );
+  for (const source of [authored, authorless])
+    assert.deepEqual(
+      applyAction(source, '방장', deleteL2).links.map((l) => l.id),
+      ['l1', 'l3'],
+      '방장',
+    );
+  const cleaned = withoutAccount(
+    { ...authored, members: ['방장', '친구', '다른친구'] },
+    '다른친구',
+  )!;
+  assert.throws(
+    () => applyAction(cleaned, '친구', deleteL2),
+    /지금은 이 작업을 할 수 없어요/,
+    '정리 뒤 다른 구성원: 거절',
+  );
+  assert.deepEqual(
+    applyAction(cleaned, '방장', deleteL2).links.map((l) => l.id),
+    ['l1', 'l3'],
+    '정리 뒤 방장: 허용',
+  );
 });
