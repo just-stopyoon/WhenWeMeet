@@ -63,11 +63,7 @@ export async function editRoom(
     if (!row) return { outcome: 'missing' };
     const before = JSON.parse(row.data) as Room;
     const updated = edit.apply(before);
-    if (
-      edit.skipUnchanged &&
-      updated &&
-      JSON.stringify(updated) === JSON.stringify(before)
-    )
+    if (edit.skipUnchanged && updated && sameContent(updated, before))
       return { outcome: 'unchanged' };
     let wrote: boolean;
     if (updated) wrote = await deps.update(row, updated);
@@ -92,6 +88,20 @@ export async function editRoom(
     return { outcome: 'saved', room: updated };
   }
   return { outcome: 'exhausted' };
+}
+
+// The stored JSON with object keys sorted: key order means nothing, array
+// order (members, votes, ...) does.
+function sameContent(a: Room, b: Room) {
+  const sorted = (_key: string, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).sort(([x], [y]) =>
+            x < y ? -1 : x > y ? 1 : 0,
+          ),
+        )
+      : value;
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
 }
 
 // Returns the saved room, or null when every attempt lost the version race.

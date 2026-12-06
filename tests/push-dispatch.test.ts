@@ -411,6 +411,43 @@ void test('넓힌 루프: skipUnchanged에서 내용이 같으면 쓰지 않고 
   assert.equal(changed.scheduled.length, 1);
 });
 
+void test('넓힌 루프: skipUnchanged는 키 순서만 다른 같은 방을 쓰지 않고 배열 순서가 다르면 쓴다', async () => {
+  // Same fields and values, keys assembled in another order (top level and
+  // inside `responses`).
+  const reordered = (current: Room): Room => {
+    const { id, responses, ...rest } = current;
+    const { other, ...more } = responses;
+    return { ...rest, responses: { other, ...more }, id };
+  };
+  const same = edit([row(closing(), 1)], [true], [true]);
+  assert.deepEqual(
+    await editRoom(same.deps, { ...keeping, apply: reordered }),
+    { outcome: 'unchanged' },
+  );
+  assert.deepEqual(same.events, ['read 0']);
+  assert.equal(same.scheduled.length, 0);
+  // Array order is content: a reordered member list is written.
+  const members = edit([row(closing(), 1)], [true], [true]);
+  const result = await editRoom(members.deps, {
+    ...keeping,
+    apply: (current) => ({
+      ...current,
+      members: [...current.members].reverse(),
+    }),
+  });
+  assert.equal(result.outcome, 'saved');
+  assert.deepEqual(writesOf(members.events), ['update v1']);
+  // Control: without skipUnchanged the reordered room is written, as a
+  // regular action always writes.
+  const plain = edit([row(closing(), 1)], [true], [true]);
+  const written = await editRoom(plain.deps, {
+    actor: 'friend',
+    apply: reordered,
+  });
+  assert.equal(written.outcome, 'saved');
+  assert.deepEqual(writesOf(plain.events), ['update v1']);
+});
+
 void test('넓힌 루프: 쓰기 0행 뒤 조건이 거짓이면 다시 읽지 않고 계정 없음이며 알리지 않는다', async () => {
   const updating = edit(
     [row(closing(), 1), row(closing(), 2)],
