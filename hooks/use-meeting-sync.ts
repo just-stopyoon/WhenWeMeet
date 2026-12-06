@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { meetingApi, postMeeting } from '../lib/meeting-api';
 import {
   decideEntry,
+  isOpenableRoom,
   readEntry,
   type RoomEntryDecision,
 } from '../lib/room-entry';
@@ -85,28 +86,15 @@ function isSnapshot(value: unknown): value is MeetingSnapshot {
   );
 }
 
-// Every room has the fields the home list and the delete sheet read (r2 Spec
-// 2). Optional fields a stored room may leave out stay optional.
+// Every room has the shape the screens read, nested answers and votes
+// included: the page still computes the last opened room on the home screen
+// (final review mid 2). Optional fields a stored room may leave out stay
+// optional.
 function hasListRooms(snapshot: MeetingSnapshot) {
-  const strings = (value: unknown) =>
-    Array.isArray(value) && value.every((item) => typeof item === 'string');
-  return snapshot.rooms.every((value: unknown) => {
-    const room = value as Partial<Record<keyof Room, unknown>> | null;
-    return (
-      !!room &&
-      typeof room === 'object' &&
-      ['id', 'title', 'stage', 'start', 'end', 'host'].every(
-        (key) => typeof room[key as keyof Room] === 'string',
-      ) &&
-      typeof room.size === 'number' &&
-      (room.date === undefined || typeof room.date === 'string') &&
-      strings(room.members) &&
-      strings(room.attendees) &&
-      !!room.responses &&
-      typeof room.responses === 'object' &&
-      !Array.isArray(room.responses)
-    );
-  });
+  return snapshot.rooms.every(
+    (room: unknown) =>
+      !!room && typeof room === 'object' && isOpenableRoom(room as Room),
+  );
 }
 
 export function useMeetingSync({

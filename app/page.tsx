@@ -344,7 +344,10 @@ export default function Home() {
   if (nextRegionDraft !== regionDraft) setRegionDraft(nextRegionDraft);
   if (roomContext !== previousRoomContext) {
     setPreviousRoomContext(roomContext);
-    changeSheet(null);
+    // Only room sheets follow the room: 내 계정 and 회원 탈퇴 on the home screen
+    // keep their input when a list update drops the last opened room.
+    if (view === 'room' || (sheet !== 'settings' && sheet !== 'deleteAccount'))
+      changeSheet(null);
     setCustomDate('');
     setExpandedDateContext('');
   }

@@ -644,6 +644,83 @@ for (const [label, answer, message] of [
     await retrySucceeds(page, api, dialog);
   });
 
+// Final review mid 1: a room opened and left keeps its id as the active room.
+// When the deletion's cleanup took that room before a later room failed, the
+// same account's check GET leaves it out; the 회원 탈퇴 sheet (an account
+// sheet) stays with its PIN, focus and retry.
+for (const [label, answer, message] of [
+  ['409', { status: 409, json: { error: conflict } }, conflict],
+  ['가린 400', { status: 400, json: { error: masked } }, masked],
+] as const)
+  test(`C8 ${label} 뒤 확인 조회에서 방금 들어갔던 모임이 빠져도 탈퇴 시트와 입력·포커스를 지키고 다시 시도할 수 있다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(
+      page,
+      signedIn([room('visited', { host: friend }), room('kept')]),
+    );
+    await openApp(page);
+    await page.getByRole('button', { name: /visited 모임/ }).click();
+    await expect(page.locator('header b')).toHaveText('visited 모임');
+    await page
+      .getByRole('button', { name: '내 모임으로', exact: true })
+      .click();
+    await expect(page.locator('main h1')).toContainText(`${user}님`);
+    const dialog = await openDeleteSheet(page);
+    await pinOf(dialog).fill(PIN);
+    const gets = api.gets;
+    api.snapshot = signedIn([room('kept')]);
+    api.answers.deleteAccount = answer;
+    await submitOf(dialog).click();
+    await expect(dialog.getByRole('alert')).toHaveText(message);
+    await expect(dialog).toHaveAccessibleName('회원 탈퇴');
+    await expect(pinOf(dialog)).toBeFocused();
+    await keepsPin(dialog);
+    expect(api.gets).toBe(gets + 1);
+    await expect(page.getByText('visited 모임')).toHaveCount(0);
+    await expect(page.getByText('kept 모임')).toBeVisible();
+    await expect(toast(page)).toHaveCount(0);
+    expect(await unsubscribes(page)).toBe(0);
+    await retrySucceeds(page, api, dialog);
+  });
+
+// Final review mid 2: the page still reads the visited room's schedule
+// answers and votes on the home screen, so a check GET whose room is broken
+// inside (a number for a member's answers) decides nothing and leaves the
+// account, list, sheet and push as they were.
+test('C8 확인 조회에서 방금 들어갔던 모임의 일정 응답이 손상됐으면 시트에 오류를 보이고 계정·목록·알림을 그대로 둔다', async ({
+  page,
+}) => {
+  const api = await mockApi(
+    page,
+    signedIn([room('visited', { host: friend }), room('kept')]),
+  );
+  await openApp(page);
+  await page.getByRole('button', { name: /visited 모임/ }).click();
+  await expect(page.locator('header b')).toHaveText('visited 모임');
+  await page.getByRole('button', { name: '내 모임으로', exact: true }).click();
+  await expect(page.locator('main h1')).toContainText(`${user}님`);
+  const dialog = await openDeleteSheet(page);
+  await pinOf(dialog).fill(PIN);
+  const gets = api.gets;
+  const broken = room('visited', { host: friend });
+  (broken.responses as Record<string, unknown>)[friend] = 7;
+  api.snapshot = signedIn([broken, room('changed')]);
+  api.answers.deleteAccount = { status: 409, json: { error: conflict } };
+  await submitOf(dialog).click();
+  await expect(dialog.getByRole('alert')).toHaveText(conflict);
+  await expect(pinOf(dialog)).toBeFocused();
+  await keepsPin(dialog);
+  expect(api.gets).toBe(gets + 1);
+  // Behind the sheet: the list from before the check GET.
+  await expect(page.getByText('kept 모임')).toBeVisible();
+  await expect(page.getByText('changed 모임')).toHaveCount(0);
+  await expect(page.locator('main h1')).toContainText(`${user}님`);
+  await expect(toast(page)).toHaveCount(0);
+  expect(await unsubscribes(page)).toBe(0);
+  await retrySucceeds(page, api, dialog);
+});
+
 // r2 Spec 2 controls: an empty list, and a stored room that leaves out the
 // optional fields, are usable answers, so the check GET applies them.
 function legacyRoom() {
