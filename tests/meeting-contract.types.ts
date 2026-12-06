@@ -133,6 +133,27 @@ export type RequestContractChecks = [
   Assert<Not<Assignable<{ type: 'pushUnsubscribe' }, MeetingRequest>>>,
   Assert<Not<Assignable<RequestOf<'pushSubscribe'>, RoomRequest>>>,
   Assert<Not<Assignable<RequestOf<'pushUnsubscribe'>, RoomRequest>>>,
+  Assert<
+    Assignable<
+      { type: 'deleteAccount'; account: string; pin: string },
+      MeetingRequest
+    >
+  >,
+  Assert<
+    Not<Assignable<{ type: 'deleteAccount'; pin: string }, MeetingRequest>>
+  >,
+  Assert<
+    Not<Assignable<{ type: 'deleteAccount'; account: string }, MeetingRequest>>
+  >,
+  Assert<
+    Not<
+      Assignable<
+        { type: 'deleteAccount'; account: string; pin: number },
+        MeetingRequest
+      >
+    >
+  >,
+  Assert<Not<Assignable<RequestOf<'deleteAccount'>, RoomRequest>>>,
 ];
 
 export type ResponseContractChecks = [
@@ -178,4 +199,13 @@ export type ResponseContractChecks = [
   >,
   Assert<Not<Assignable<MeetingError, MeetingResponse>>>,
   Assert<Not<Assignable<null, MeetingResponse>>>,
+  Assert<
+    Assignable<
+      MeetingResponse<RequestOf<'deleteAccount'>>,
+      Record<string, never>
+    >
+  >,
+  Assert<
+    Not<Assignable<{ room: Room }, MeetingResponse<RequestOf<'deleteAccount'>>>>
+  >,
 ];

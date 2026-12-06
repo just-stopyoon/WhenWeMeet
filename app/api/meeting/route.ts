@@ -1,5 +1,7 @@
 import { env, waitUntil } from 'cloudflare:workers';
+import { accountDeleteDeps, deleteAccount } from '../../../lib/account-delete';
 import {
+  confirmAccount,
   limitActions,
   logIn,
   logOut,
@@ -14,6 +16,7 @@ import type {
   MeetingSnapshot,
 } from '../../../lib/meeting-contract';
 import { dispatchPushNotices } from '../../../lib/push-dispatch';
+import type { PushNotice } from '../../../lib/push-notices';
 import {
   d1VapidKeyStore,
   removePushSubscription,
@@ -51,6 +54,17 @@ const reply = (
   });
 const cookieToken = (req: Request) =>
   req.headers.get('cookie')?.match(/(?:^|;\s*)wwm_session=([^;]+)/)?.[1] || '';
+const pushDelivery = () => ({
+  dispatch: (notices: PushNotice[]) =>
+    dispatchPushNotices(notices, {
+      db: db(),
+      vapid: d1VapidKeyStore(db()),
+      // Bound call: Workers' fetch rejects a foreign `this`.
+      fetch: (input, init) => fetch(input, init),
+      blocked: isPushSendBlocked(env),
+    }),
+  schedule: waitUntil,
+});
 const cookie = (req: Request, value: string, age: number) =>
   `wwm_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
 export async function GET(req: Request) {
@@ -123,6 +137,27 @@ export async function POST(req: Request) {
       await logOut(db(), cookieToken(req));
       return reply({}, 200, { 'Set-Cookie': cookie(req, '', 0) });
     }
+    if (a.type === 'deleteAccount') {
+      if (a.account !== user)
+        return reply(
+          { error: '로그인한 계정이 바뀌었어요. 다시 확인해 주세요.' },
+          400,
+        );
+      const account = await confirmAccount(db(), {
+        name: user,
+        pin: a.pin,
+        ip: req.headers.get('cf-connecting-ip'),
+      });
+      const result = await deleteAccount(
+        accountDeleteDeps(db(), pushDelivery()),
+        account,
+        cookieToken(req),
+      );
+      if (result === 'exhausted')
+        return reply(roomSaveConflict.body, roomSaveConflict.status);
+      // No Set-Cookie (G1): another tab may have signed in to another account.
+      return reply({});
+    }
     await limitActions(db(), user);
     if (a.type === 'pushSubscribe') {
       const subscription = await checkPushSubscription(a.subscription);
@@ -170,18 +205,7 @@ export async function POST(req: Request) {
       return reply({ room: await withNames(db(), r) });
     }
     const saved = await saveRoomAction(
-      {
-        ...roomRowDeps(db(), a),
-        dispatch: (notices) =>
-          dispatchPushNotices(notices, {
-            db: db(),
-            vapid: d1VapidKeyStore(db()),
-            // Bound call: Workers' fetch rejects a foreign `this`.
-            fetch: (input, init) => fetch(input, init),
-            blocked: isPushSendBlocked(env),
-          }),
-        schedule: waitUntil,
-      },
+      { ...roomRowDeps(db(), a), ...pushDelivery() },
       user,
       a,
     );

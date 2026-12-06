@@ -6,6 +6,7 @@ export type MeetingRequest =
   | { type: 'login'; name: string; pin: string }
   | { type: 'signup'; name: string; nickname: string; pin: string }
   | { type: 'logout' }
+  | { type: 'deleteAccount'; account: string; pin: string }
   | {
       type: 'create';
       title: string;
@@ -54,10 +55,19 @@ export type MeetingRequest =
     }
   | { type: 'pushUnsubscribe'; endpoint: string };
 
-// Requests answered with a room. Authentication and Web Push requests are not.
+// Requests answered with a room. Authentication, account deletion and Web
+// Push requests are not.
 export type RoomRequest = Exclude<
   MeetingRequest,
-  { type: 'login' | 'signup' | 'logout' | 'pushSubscribe' | 'pushUnsubscribe' }
+  {
+    type:
+      | 'login'
+      | 'signup'
+      | 'logout'
+      | 'deleteAccount'
+      | 'pushSubscribe'
+      | 'pushUnsubscribe';
+  }
 >;
 export type MeetingSnapshot = {
   user: string;
@@ -74,7 +84,7 @@ export type MeetingError = { error: string };
 export type MeetingResponse<R extends MeetingRequest = MeetingRequest> =
   R extends { type: 'login' | 'signup' }
     ? MeetingSnapshot
-    : R extends { type: 'logout' | 'pushSubscribe' }
+    : R extends { type: 'logout' | 'deleteAccount' | 'pushSubscribe' }
       ? Record<string, never>
       : R extends { type: 'pushUnsubscribe' }
         ? { removed: boolean }
