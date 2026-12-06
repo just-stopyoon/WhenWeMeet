@@ -102,6 +102,10 @@ export default function Home() {
   const sheetInputRef = useRef<HTMLInputElement>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const sheetWasOpen = useRef(false);
+  // Read and written while handling responses, not during render: overlapping
+  // polls can carry an old onRefresh, so only the first anonymous answer of a
+  // signed-in session resets the login form (#34 G7).
+  const signedIn = useRef(false);
   const sheetOrigin = useRef<{
     trigger: HTMLButtonElement | undefined;
     context: string;
@@ -121,6 +125,15 @@ export default function Home() {
     setError('');
     changeView('room');
   }, []);
+  // Back to the first login screen after a signed-in session ends (#34 G1).
+  const resetLoginForm = useCallback(() => {
+    setSignup(false);
+    setAccountId('');
+    setNick('');
+    setPin('');
+    setError('');
+    setCode('');
+  }, []);
   const onInitialLoad = useCallback(
     (
       snapshot: MeetingSnapshot,
@@ -129,6 +142,7 @@ export default function Home() {
       day: string,
     ) => {
       if (invite) setCode(invite.toUpperCase());
+      if (snapshot.user) signedIn.current = true;
       changeView(snapshot.user ? (invite ? 'join' : 'home') : 'login');
       if (!entry) return;
       if ('open' in entry) openRoomAt(entry.open, snapshot.user, day);
@@ -148,11 +162,15 @@ export default function Home() {
         setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
       }
       if (!snapshot.user) {
+        if (signedIn.current) {
+          signedIn.current = false;
+          resetLoginForm();
+        }
         changeView('login');
         changeSheet(null);
       }
     },
-    [view, active],
+    [view, active, resetLoginForm],
   );
   const onPollError = useCallback((message: string) => setToast(message), []);
   const onSaveStart = useCallback(() => setError(''), []);
@@ -337,6 +355,7 @@ export default function Home() {
         : { type: 'login', name: accountId.trim(), pin },
     );
     if (!result) return;
+    signedIn.current = true;
     setPin('');
     // A kept 모임 링크 decides; without one the existing rule stands.
     const entry = result.takeEntry();
@@ -513,6 +532,8 @@ export default function Home() {
   }
   async function logout() {
     if (!(await signOut(push.logout))) return;
+    signedIn.current = false;
+    resetLoginForm();
     setView('login');
     setSheet(null);
   }
