@@ -72,15 +72,18 @@ const marks: readonly { label: string; value: string }[] = [
   ).map((value, i) => ({ label: `MALFORMED#${i}`, value })),
 ];
 type Mark = { label: string; value: string };
-// How one occurrence is judged (issue #36 T6 boundary rule):
+// How one occurrence is judged (issue #36 T6 boundary rule), in the raw reply
+// text (by offset) and in every decoded JSON string and key (by path):
 // - bounded: no ASCII letter or digit right before or after it, so the whole
-//   string, a JSON number, or one after a phrase and a separator. Fails.
+//   string, a JSON number, or one after a phrase and a separator (a space, or
+//   a newline or tab once the string is decoded). Fails.
 // - number value: a JSON number equal to a notation however it is written.
 //   Fails.
 // - glued: joined to a letter or digit (part of a longer token). Recorded.
-// - server link id: a whole hyphen-separated group of a link id the server
-//   makes with crypto.randomUUID() (lib/room-actions.ts addLink), read at
-//   $.room.links[].id or $.rooms[].links[].id. Recorded.
+// - server link id: inside a link id the server makes with crypto.randomUUID()
+//   (lib/room-actions.ts addLink), found by structure: the reply's `room`
+//   object or an element object of its `rooms` array, then its `links` array,
+//   an element object and its `id` key. Recorded.
 type Notice = {
   label: string;
   offset: number | null;
@@ -94,7 +97,46 @@ const failing = (notices: readonly { class: string }[]) =>
 const glue = /[0-9A-Za-z]/;
 const linkId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const linkIdPath = /^\$\.(room|rooms\[\d+\])\.links\[\d+\]\.id$/;
+// Reply keys of the wire schema (lib/meeting-contract.ts MeetingSnapshot and
+// responses, lib/meeting.ts Room and its links). Any other key, such as an
+// account ID in a map, is shown as <key>, so a path carries no reply text.
+const schemaKeys = new Set([
+  'user',
+  'nickname',
+  'rooms',
+  'room',
+  'pushPublicKey',
+  'error',
+  'removed',
+  'id',
+  'code',
+  'title',
+  'start',
+  'end',
+  'size',
+  'mode',
+  'host',
+  'members',
+  'memberNames',
+  'responses',
+  'stage',
+  'regions',
+  'votes',
+  'round',
+  'regionRevision',
+  'attendees',
+  'date',
+  'region',
+  'tied',
+  'confirmations',
+  'links',
+  'emails',
+  'demo',
+  'url',
+  'name',
+  'category',
+  'author',
+]);
 // Every occurrence of every notation in `text`, by label and offset only.
 function hitsIn(text: string, list: readonly Mark[] = marks) {
   const hits: { label: string; offset: number; bounded: boolean }[] = [];
@@ -113,62 +155,77 @@ function hitsIn(text: string, list: readonly Mark[] = marks) {
       });
   return hits;
 }
-// Every string and number in a parsed reply, with its JSON path. A key that
-// holds a notation is shown as <key>, so a path never carries one.
-function leaves(
-  value: unknown,
-  list: readonly Mark[],
-  path = '$',
-): [string, string | number][] {
+// Every decoded string, number and key in a parsed reply, with its JSON path
+// (array indexes and schema keys only).
+function leaves(value: unknown, path = '$'): [string, string | number][] {
   if (typeof value === 'string' || typeof value === 'number')
     return [[path, value]];
   if (typeof value !== 'object' || value === null) return [];
-  return Object.entries(value).flatMap(([key, entry]) =>
-    leaves(
-      entry,
-      list,
-      path +
-        (Array.isArray(value)
-          ? `[${key}]`
-          : hitsIn(key, list).length > 0
-            ? '.<key>'
-            : `.${key}`),
-    ),
+  const array = Array.isArray(value);
+  return Object.entries(value).flatMap(([key, entry]) => {
+    const step = array
+      ? `[${key}]`
+      : schemaKeys.has(key)
+        ? `.${key}`
+        : '.<key>';
+    return [
+      ...(array ? [] : [[path + step, key] as [string, string]]),
+      ...leaves(entry, path + step),
+    ];
+  });
+}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+// Link ids by structure (see Notice).
+function linkIds(body: unknown): string[] {
+  if (!isRecord(body)) return [];
+  const rooms = [
+    ...(isRecord(body.room) ? [body.room] : []),
+    ...(Array.isArray(body.rooms) ? body.rooms.filter(isRecord) : []),
+  ];
+  return rooms.flatMap((room) =>
+    Array.isArray(room.links)
+      ? room.links
+          .filter(isRecord)
+          .flatMap((link) =>
+            typeof link.id === 'string' && linkId.test(link.id)
+              ? [link.id]
+              : [],
+          )
+      : [],
   );
 }
 // Where the notations sit in one raw reply: labels, offsets, JSON paths and
 // classes, with no part of the text itself.
 function noticesIn(text: string, list: readonly Mark[] = marks): Notice[] {
+  let body: unknown;
   let parsed: [string, string | number][] = [];
   try {
-    parsed = leaves(JSON.parse(text) as unknown, list);
+    body = JSON.parse(text) as unknown;
+    parsed = leaves(body);
   } catch {
     // Not JSON: only the raw text is checked.
   }
-  // Spans of link ids whose every appearance in the reply is at a link id path.
+  // Link ids every appearance of which, decoded and as a raw literal, is one
+  // found by structure.
+  const found = linkIds(body);
+  const approved = new Set(
+    found.filter((id) => {
+      const atLink = found.filter((other) => other === id).length;
+      return (
+        parsed.filter(([, leaf]) => leaf === id).length === atLink &&
+        text.split(`"${id}"`).length - 1 === atLink
+      );
+    }),
+  );
   const spans: [number, number][] = [];
-  for (const id of new Set(
-    parsed.flatMap(([path, leaf]) =>
-      typeof leaf === 'string' && linkIdPath.test(path) && linkId.test(leaf)
-        ? [leaf]
-        : [],
-    ),
-  )) {
-    const atPath = parsed.filter(
-      ([path, leaf]) => leaf === id && linkIdPath.test(path),
-    ).length;
-    const everywhere = parsed.filter(([, leaf]) => leaf === id).length;
-    const literal = `"${id}"`;
-    const raw: number[] = [];
+  for (const id of approved)
     for (
-      let at = text.indexOf(literal);
+      let at = text.indexOf(`"${id}"`);
       at !== -1;
-      at = text.indexOf(literal, at + 1)
+      at = text.indexOf(`"${id}"`, at + 1)
     )
-      raw.push(at);
-    if (atPath === everywhere && raw.length === atPath)
-      for (const at of raw) spans.push([at + 1, at + 1 + id.length]);
-  }
+      spans.push([at + 1, at + 1 + id.length]);
   const length = (label: string) =>
     list.find((mark) => mark.label === label)!.value.length;
   return [
@@ -198,18 +255,26 @@ function noticesIn(text: string, list: readonly Mark[] = marks): Notice[] {
                 class: 'number value',
               }),
             )
-        : [],
+        : hitsIn(leaf, list).map(
+            ({ label, bounded }): Notice => ({
+              label,
+              offset: null,
+              path,
+              class: !bounded
+                ? 'glued'
+                : approved.has(leaf)
+                  ? 'server link id'
+                  : 'bounded',
+            }),
+          ),
     ),
   ];
 }
 // The JSON paths holding any notation, for locating a failure.
 const pathsOf = (text: string, list: readonly Mark[] = marks) => {
   try {
-    return leaves(JSON.parse(text) as unknown, list)
-      .filter(
-        ([path, leaf]) =>
-          path.includes('<key>') || hitsIn(String(leaf), list).length > 0,
-      )
+    return leaves(JSON.parse(text) as unknown)
+      .filter(([, leaf]) => hitsIn(String(leaf), list).length > 0)
       .map(([path]) => path);
   } catch {
     return ['(not JSON)'];
@@ -364,6 +429,11 @@ const userOf = (reply: Reply) => (reply.body as { user?: unknown }).user;
 const fields = (room: Room | undefined, ...keys: (keyof Room)[]) =>
   room && Object.fromEntries(keys.map((key) => [key, room[key]]));
 
+// Reply fields compared as a boolean, so a failure shows only the label and
+// never the reply's value (issue #36 G8).
+const expectSame = (actual: unknown, expected: unknown, label: string) =>
+  expect(isDeepStrictEqual(actual, expected), label).toBe(true);
+
 // Compared as booleans so a failing reply body never reaches the report.
 function expectError(reply: Reply, status: number, message: string) {
   expect(reply.status).toBe(status);
@@ -446,7 +516,7 @@ async function submitAll(room: Room, members: Session[]) {
       roomId: room.id,
       slots: slotsFor(room),
     });
-  expect(latest.stage).toBe('date');
+  expectSame(latest.stage, 'date', 'stage date');
   return latest;
 }
 async function manualConfirm(room: Room, host: Session, members: Session[]) {
@@ -457,13 +527,13 @@ async function manualConfirm(room: Room, host: Session, members: Session[]) {
     slot,
     manual: true,
   });
-  expect(latest.stage).toBe('confirm');
+  expectSame(latest.stage, 'confirm', 'stage confirm');
   return latest;
 }
 async function toFinal(room: Room, host: Session, members: Session[]) {
   await submitAll(room, members);
   let latest = await act(host, { type: 'date', roomId: room.id, slot });
-  expect(latest.stage).toBe('region');
+  expectSame(latest.stage, 'region', 'stage region');
   for (const member of members)
     latest = await act(member, {
       type: 'vote',
@@ -472,7 +542,7 @@ async function toFinal(room: Room, host: Session, members: Session[]) {
       round: latest.round,
       regionRevision: latest.regionRevision ?? 0,
     });
-  expect(latest.stage).toBe('final');
+  expectSame(latest.stage, 'final', 'stage final');
   return latest;
 }
 const addLink = (session: Session, room: Room, tag: string) =>
@@ -547,28 +617,43 @@ test('A-API7 대조: 합성 표식의 경계·숫자값 노출은 잡고 이어�
   const probe: readonly Mark[] = [{ label: 'SYN', value: '7395' }];
   const id = 'abcdefab-7395-4abc-8abc-abcdefabcdef';
   const esc = String.fromCharCode(27);
+  // Classes in order: raw-text occurrences, then decoded strings, keys and
+  // numbers.
   const replyCases: [string, Notice['class'][]][] = [
-    ['{"error":"7395"}', ['bounded']],
+    ['{"error":"7395"}', ['bounded', 'bounded']],
     ['{"n":7395}', ['bounded', 'number value']],
     ['{"n":7395.0}', ['bounded', 'number value']],
     ['{"n":7.395e3}', ['number value']],
-    ['{"7395":1}', ['bounded']],
-    ['{"error":"비밀번호 7395"}', ['bounded']],
-    ['{"error":"pin=7395"}', ['bounded']],
-    ['{"error":"PIN:7395"}', ['bounded']],
+    ['{"7395":1}', ['bounded', 'bounded']],
+    ['{"error":"비밀번호 7395"}', ['bounded', 'bounded']],
+    ['{"error":"pin=7395"}', ['bounded', 'bounded']],
+    ['{"error":"PIN:7395"}', ['bounded', 'bounded']],
+    ['{"error":"비밀번호\\n7395"}', ['glued', 'bounded']],
+    ['{"error":"비밀번호\\t7395"}', ['glued', 'bounded']],
     ['7395', ['bounded', 'number value']],
     ['pin 7395', ['bounded']],
-    ['{"error":"f7395"}', ['glued']],
-    ['{"error":"7395f"}', ['glued']],
-    [`{"room":{"links":[{"id":"${id}"}]}}`, ['server link id']],
-    [`{"rooms":[{"links":[{"id":"${id}"}]}]}`, ['server link id']],
-    [`{"error":"${id}"}`, ['bounded']],
-    [`{"room":{"id":"${id}"}}`, ['bounded']],
+    ['{"error":"f7395"}', ['glued', 'glued']],
+    ['{"error":"7395f"}', ['glued', 'glued']],
+    [
+      `{"room":{"links":[{"id":"${id}"}]}}`,
+      ['server link id', 'server link id'],
+    ],
+    [
+      `{"rooms":[{"links":[{"id":"${id}"}]}]}`,
+      ['server link id', 'server link id'],
+    ],
+    [`{"error":"${id}"}`, ['bounded', 'bounded']],
+    [`{"room":{"id":"${id}"}}`, ['bounded', 'bounded']],
     [
       `{"room":{"links":[{"id":"${id}"}]},"error":"${id}"}`,
-      ['bounded', 'bounded'],
+      ['bounded', 'bounded', 'bounded', 'bounded'],
     ],
-    ['{"room":{"links":[{"id":"x-7395"}]}}', ['bounded']],
+    ['{"room":{"links":[{"id":"x-7395"}]}}', ['bounded', 'bounded']],
+    [`{"room":{"links[0].id":"${id}"}}`, ['bounded', 'bounded']],
+    [`{"room.links":[{"id":"${id}"}]}`, ['bounded', 'bounded']],
+    [`{"room":{"links":{"0":{"id":"${id}"}}}}`, ['bounded', 'bounded']],
+    [`{"rooms":{"links":[{"id":"${id}"}]}}`, ['bounded', 'bounded']],
+    [`{"room":{"links":[["${id}"]]}}`, ['bounded', 'bounded']],
     ['{"ok":true}', []],
   ];
   const logCases: [string, string[]][] = [
@@ -602,7 +687,16 @@ test('A-API7 대조: 합성 표식의 경계·숫자값 노출은 잡고 이어�
   );
   expect(
     logCases.map(([sample]) => logNotices(sample, probe).map((n) => n.class)),
-  ).toEqual(logCases.map(([, classes]) => classes));
+  ).toEqual(logCases.map(([, classes]) => classes)); // A key outside the schema never reaches a path.
+  const dynamic = '{"room":{"votes":{"zzdynamic":"7395"}}}';
+  expect(
+    noticesIn(dynamic, probe).map((n) => n.path),
+    'dynamic key masked',
+  ).toEqual([null, '$.room.votes.<key>']);
+  expect(
+    JSON.stringify(pathsOf(dynamic, probe)).includes('zzdynamic'),
+    'paths hold no dynamic key',
+  ).toBe(false);
 });
 
 test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
@@ -664,7 +758,7 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
     const r5 = await addLink(c, r.r5, 'r5-c');
     aLinks = r5.links.filter((l) => l.author === a.name).map((l) => l.id);
     cLink = r5.links.find((l) => l.author === c.name)!.id;
-    expect(aLinks).toHaveLength(2);
+    expectSame(aLinks.length, 2, 'two links by A');
     r.r6 = await newRoom(b, [c, a]);
     await toFinal(r.r6, b, [b, c, a]);
     await addLink(a, r.r6, 'r6-a');
@@ -814,27 +908,31 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
     const seenByB = await list(b);
     const seenByC = await list(c);
     expect(r.r2.id in seenByB, 'R2 listed').toBe(false);
-    expect(fields(seenByB[r.r1.id], 'host', 'members', 'stage')).toEqual({
-      host: b.name,
-      members: [b.name],
-      stage: 'schedule',
-    });
+    expectSame(
+      fields(seenByB[r.r1.id], 'host', 'members', 'stage'),
+      { host: b.name, members: [b.name], stage: 'schedule' },
+      'R1 handed to B',
+    );
     for (const seen of [seenByB, seenByC])
-      expect(fields(seen[r.r3.id], 'stage', 'members', 'attendees')).toEqual({
-        stage: 'region',
-        members: [b.name, c.name],
-        attendees: [b.name, c.name],
-      });
-    expect(fields(seenByB[r.r3b.id], 'stage', 'members', 'attendees')).toEqual({
-      stage: 'confirm',
-      members: [b.name],
-      attendees: [b.name],
-    });
-    expect(fields(seenByB[r.r4.id], 'stage', 'host', 'members')).toEqual({
-      stage: 'closed',
-      host: b.name,
-      members: [b.name],
-    });
+      expectSame(
+        fields(seen[r.r3.id], 'stage', 'members', 'attendees'),
+        {
+          stage: 'region',
+          members: [b.name, c.name],
+          attendees: [b.name, c.name],
+        },
+        'R3 without A',
+      );
+    expectSame(
+      fields(seenByB[r.r3b.id], 'stage', 'members', 'attendees'),
+      { stage: 'confirm', members: [b.name], attendees: [b.name] },
+      'R3b confirm recounted',
+    );
+    expectSame(
+      fields(seenByB[r.r4.id], 'stage', 'host', 'members'),
+      { stage: 'closed', host: b.name, members: [b.name] },
+      'R4 closed without A',
+    );
     expect(after[r.r4.id]!.data.links.length).toBe(1);
     expect(after[r.r4.id]!.data.links.every((l) => !('author' in l))).toBe(
       true,
@@ -874,7 +972,11 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
       roomId: r.r5.id,
       id: aLinks[0]!,
     });
-    expect(bDeleted.links.map((l) => l.id)).not.toContain(aLinks[0]);
+    expectSame(
+      bDeleted.links.some((l) => l.id === aLinks[0]),
+      false,
+      'host deleted the authorless link',
+    );
     expectError(
       await send(c.token, {
         type: 'deleteLink',
@@ -889,7 +991,11 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
       roomId: r.r5.id,
       id: cLink,
     });
-    expect(cDeleted.links.map((l) => l.id)).toEqual([aLinks[1]]);
+    expectSame(
+      cDeleted.links.map((l) => l.id),
+      [aLinks[1]],
+      'only the other authorless link is left',
+    );
 
     const name = a.name;
     const pin = PIN.aAgain;
@@ -900,10 +1006,18 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
       pin,
     } satisfies MeetingRequest);
     const renewed: Session = { name, pin, token: tokenOf(again) };
-    expect((again.body as { rooms: Room[] }).rooms.length).toBe(0);
+    expectSame(
+      (again.body as { rooms: unknown }).rooms,
+      [],
+      'signup: rooms []',
+    );
     const renewedList = await get(renewed);
     expect(userOf(renewedList) === name, 'signed in as the new A').toBe(true);
-    expect((renewedList.body as { rooms: Room[] }).rooms.length).toBe(0);
+    expectSame(
+      (renewedList.body as { rooms: unknown }).rooms,
+      [],
+      'new A: rooms []',
+    );
     expectError(
       await send(renewed.token, {
         type: 'deleteLink',
