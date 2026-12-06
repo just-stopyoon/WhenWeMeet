@@ -73,10 +73,16 @@ async function openSession(db: SqlDatabase, name: string, pin: string) {
   if (!account || (await pinHash(pin, account.salt)) !== account.hash)
     throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
   const token = crypto.randomUUID() + crypto.randomUUID();
-  await db
-    .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
-    .bind(await digest(token), name, Date.now() + 30 * 86400000)
+  // Issue #36 (Q17): only the account whose salt the PIN was checked with gets
+  // a session, so a login that overlaps account deletion or re-signup fails.
+  const { meta } = await db
+    .prepare(
+      'INSERT INTO sessions(token,name,expires) SELECT ?, name, ? FROM accounts WHERE name=? AND salt=?',
+    )
+    .bind(await digest(token), Date.now() + 30 * 86400000, name, account.salt)
     .run();
+  if (!meta.changes)
+    throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
   return { name, token };
 }
 

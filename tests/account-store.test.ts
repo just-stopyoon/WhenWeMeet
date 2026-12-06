@@ -10,6 +10,7 @@ import {
   signUp,
 } from '../lib/account-store';
 import { initialize } from '../lib/room-store';
+import type { SqlBatchDatabase } from '../lib/sql';
 import { sqliteDatabase } from './support/sqlite-database';
 
 // Issue #32: lib/account-store.ts on node:sqlite with the real migrations.
@@ -425,5 +426,108 @@ void test('A14 세션은 만료 시각과 같으면 거절하고 로그아웃은
       T0,
     ),
     1,
+  );
+});
+
+// Issue #36 T3 (G7e, B30): account 'a' changes once between openSession's PIN
+// check and its session INSERT. The hook runs just before that INSERT runs,
+// so the PIN check has already passed with the old salt.
+function beforeSessionInsert(db: SqlBatchDatabase, hook: () => void) {
+  let calls = 0;
+  const wrapped: SqlBatchDatabase = {
+    ...db,
+    prepare: (query) => {
+      const made = db.prepare(query);
+      if (!query.startsWith('INSERT INTO sessions')) return made;
+      return {
+        ...made,
+        bind: (...values: unknown[]) => {
+          const bound = made.bind(...values);
+          return {
+            ...bound,
+            run: () => {
+              calls += 1;
+              hook();
+              return bound.run();
+            },
+          };
+        },
+      };
+    },
+  };
+  return { db: wrapped, calls: () => calls };
+}
+function removeAccount(sqlite: Sqlite, name: string) {
+  sqlite.prepare('DELETE FROM account_profiles WHERE account_id=?').run(name);
+  sqlite.prepare('DELETE FROM accounts WHERE name=?').run(name);
+}
+const accountRow = (sqlite: Sqlite, name: string) =>
+  sqlite
+    .prepare(
+      'SELECT salt, nickname FROM accounts JOIN account_profiles ON account_id=name WHERE name=?',
+    )
+    .get(name) as { salt: string; nickname: string } | undefined;
+// 그대로: nothing changes. 삭제됨: the account is gone. 다른 salt: the same ID
+// signed up again with another PIN, so another salt.
+const interleavings = [
+  { label: '그대로', change: (_sqlite: Sqlite) => {} },
+  { label: '삭제됨', change: (sqlite: Sqlite) => removeAccount(sqlite, 'a') },
+  {
+    label: '다른 salt',
+    change: (sqlite: Sqlite) => {
+      removeAccount(sqlite, 'a');
+      addAccount(sqlite, 'a', OTHER_PIN, '새 에이');
+    },
+  },
+];
+// Runs one entry point per interleaving on a new database and checks the rows.
+async function checkSessionIssue(
+  attempt: (
+    sqlite: Sqlite,
+    db: SqlBatchDatabase,
+  ) => Promise<{ name: string; token: string }>,
+) {
+  for (const { label, change } of interleavings) {
+    const { sqlite, db } = sqliteDatabase();
+    let after: ReturnType<typeof accountRow>;
+    const hooked = beforeSessionInsert(db, () => {
+      change(sqlite);
+      after = accountRow(sqlite, 'a');
+    });
+    // The error message, or '' when a session was issued; the token is never printed.
+    let token = '';
+    const error = await failure(
+      attempt(sqlite, hooked.db).then((session) => {
+        token = session.token;
+        assert.equal(session.name, 'a', `${label}: 이름`);
+      }),
+    );
+    assert.equal(hooked.calls(), 1, `${label}: 세션 INSERT 직전에 1번 끼움`);
+    assert.equal(attemptCount(sqlite, 'login-name:a'), 1, `${label}: 시도 1`);
+    assert.deepEqual(accountRow(sqlite, 'a'), after!, `${label}: 계정 그대로`);
+    if (label === '그대로') {
+      assert.equal(error, '', '그대로: 세션 발급');
+      assert.equal(await sessionUser(db, token), 'a');
+      assert.equal(rows(sqlite, 'sessions'), 1, '그대로: 세션 1');
+    } else {
+      assert.equal(error, loginError, `${label}: 실패 문구`);
+      assert.equal(token, '', `${label}: 토큰 없음`);
+      assert.equal(rows(sqlite, 'sessions'), 0, `${label}: 세션 0`);
+    }
+  }
+}
+
+void test('A15 로그인은 비밀번호 확인 뒤 계정이 지워지거나 솔트가 바뀌면 세션을 만들지 않는다', async () => {
+  await checkSessionIssue((sqlite, db) => {
+    addAccount(sqlite, 'a', PIN);
+    return logIn(db, { name: 'a', pin: PIN, ip: IP });
+  });
+});
+
+void test('A16 가입은 계정을 만든 뒤 세션 발급 전에 계정이 지워지거나 솔트가 바뀌면 세션을 만들지 않는다', async () => {
+  await checkSessionIssue(async (_sqlite, db) =>
+    created(
+      await signUp(db, { name: 'a', pin: PIN, nickname: '에이', ip: IP }),
+    ),
   );
 });
