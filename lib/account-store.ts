@@ -34,21 +34,46 @@ async function pinHash(pin: string, salt: string) {
     ),
   );
 }
-async function limit(db: SqlDatabase, key: string, maximum: number) {
+// Issue #36: an account generation (same name and salt).
+type AccountKey = { name: string; salt: string };
+const accountExists = 'EXISTS (SELECT 1 FROM accounts WHERE name=? AND salt=?)';
+
+// With `generation`, the count is written only while that generation exists,
+// in the same statement (issue #36 B5·B25); false when it is gone.
+async function limit(
+  db: SqlDatabase,
+  key: string,
+  maximum: number,
+  generation?: AccountKey,
+) {
   const row = await db
     .prepare(
-      'INSERT INTO attempts(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count',
+      generation
+        ? `INSERT INTO attempts(key,count,expires) SELECT ?,1,? WHERE ${accountExists} ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count`
+        : 'INSERT INTO attempts(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count',
     )
-    .bind(key, Date.now() + 15 * 60 * 1000)
+    .bind(
+      key,
+      Date.now() + 15 * 60 * 1000,
+      ...(generation ? [generation.name, generation.salt] : []),
+    )
     .first<{ count: number }>();
-  if (row!.count > maximum)
+  if (!row) return false;
+  if (row.count > maximum)
     throw new Error('시도가 너무 많아요. 15분 후 다시 시도해 주세요.');
+  return true;
 }
 
 type Entry = { name: unknown; pin: unknown; ip: string | null };
 
-// The shape check comes before the attempt limits, so malformed tries are not counted.
-async function checkEntry(db: SqlDatabase, entry: Entry) {
+// The shape check comes before the attempt limits, so malformed tries are not
+// counted. The shared IP is counted first; with `generation` the per-name
+// count is skipped (counted false) when that generation is gone.
+async function checkEntry(
+  db: SqlDatabase,
+  entry: Entry,
+  generation?: AccountKey,
+) {
   const name =
     typeof entry.name === 'string' ? entry.name.normalize('NFC').trim() : '';
   const pin = entry.pin;
@@ -62,8 +87,8 @@ async function checkEntry(db: SqlDatabase, entry: Entry) {
   )
     throw new Error('아이디는 1~20자, 비밀번호는 숫자 4자리로 입력해 주세요.');
   await limit(db, 'login-ip:' + (await digest(entry.ip || 'local')), 50);
-  await limit(db, 'login-name:' + name, 10);
-  return { name, pin };
+  const counted = await limit(db, 'login-name:' + name, 10, generation);
+  return { name, pin, counted };
 }
 // The stored salt when the account exists and the PIN matches it.
 async function pinSalt(db: SqlDatabase, name: string, pin: string) {
@@ -154,8 +179,6 @@ export const limitActions = (db: SqlDatabase, user: string) =>
 // Issue #36: the account a PIN check confirmed. Every account deletion write
 // below runs only while this exact account (same name and salt) still exists,
 // checked in the same statement, so a re-signup under the same ID is untouched.
-type AccountKey = { name: string; salt: string };
-const accountExists = 'EXISTS (SELECT 1 FROM accounts WHERE name=? AND salt=?)';
 
 export type SessionAccount = AccountKey & { hash: string };
 
@@ -175,13 +198,20 @@ export async function sessionAccount(db: SqlDatabase, token: string) {
 }
 // The PIN check for account deletion (G3): the same shape check and attempt
 // limits as login, then the hash of the generation `sessionAccount` read, not
-// the account row as it is now. It opens no session.
+// the account row as it is now. It opens no session. The per-name count is
+// that generation's only (B25): undefined, with only the shared IP counted,
+// when it is gone (G7b, answered 200).
 export async function confirmAccount(
   db: SqlDatabase,
   account: SessionAccount,
   entry: Omit<Entry, 'name'>,
-): Promise<AccountKey> {
-  const { pin } = await checkEntry(db, { ...entry, name: account.name });
+): Promise<AccountKey | undefined> {
+  const { pin, counted } = await checkEntry(
+    db,
+    { ...entry, name: account.name },
+    account,
+  );
+  if (!counted) return undefined;
   if ((await pinHash(pin, account.salt)) !== account.hash)
     throw new Error('비밀번호를 확인해 주세요.');
   return { name: account.name, salt: account.salt };

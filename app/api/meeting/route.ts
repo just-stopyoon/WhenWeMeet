@@ -146,6 +146,8 @@ export async function POST(req: Request) {
         pin: a.pin,
         ip: req.headers.get('cf-connecting-ip'),
       });
+      // The generation is already gone (G7b): nothing to delete.
+      if (!account) return reply({});
       const result = await deleteAccount(
         accountDeleteDeps(db(), pushDelivery()),
         account,

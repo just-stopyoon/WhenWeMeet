@@ -65,7 +65,9 @@ const login = async (db: SqlBatchDatabase, name: string, pin = PIN) =>
 async function confirm(db: SqlBatchDatabase, token: string, pin = PIN) {
   const session = await sessionAccount(db, token);
   if (!session) throw new Error('no session');
-  return confirmAccount(db, session, { pin, ip: IP });
+  const key = await confirmAccount(db, session, { pin, ip: IP });
+  if (!key) throw new Error('account generation gone');
+  return key;
 }
 // A room in schedule from 2099-01-20 (Korean today) for 14 days.
 async function addRoom(
@@ -123,12 +125,27 @@ const tables = [
   'rooms',
   'push_subscriptions',
 ];
-const dump = (sqlite: Sqlite) =>
+// `skip`: an attempts key left out (the shared IP row a PIN check counts).
+const dump = (sqlite: Sqlite, skip = '') =>
   JSON.stringify(
     tables.map((table) =>
-      sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1`).all(),
+      sqlite
+        .prepare(`SELECT * FROM ${table} ORDER BY 1`)
+        .all()
+        .filter((row) => table !== 'attempts' || row.key !== skip),
     ),
   );
+const ipKey = 'login-ip:' + sha256(IP);
+const attemptCount = (sqlite: Sqlite, key: string) =>
+  Number(
+    (
+      sqlite.prepare('SELECT count FROM attempts WHERE key=?').get(key) as
+        | { count: number }
+        | undefined
+    )?.count ?? 0,
+  );
+const attemptRow = (sqlite: Sqlite, key: string) =>
+  sqlite.prepare('SELECT 1 FROM attempts WHERE key=?').get(key) !== undefined;
 // Rows that name the account in the account tables.
 const accountRows = (sqlite: Sqlite, name: string) =>
   Number(
@@ -718,9 +735,39 @@ void test(
           room.links = [link('l1', 'a')];
         });
       };
-      if (crossing === 'PIN 확인 전') await replace();
-      const key = await confirmAccount(db, session, { pin: PIN, ip: IP });
-      if (crossing === '① 전') await replace();
+      if (crossing === 'PIN 확인 전') {
+        // B5·B25: the new generation's own rows as they are right after its
+        // sign-up and login, before the old request's PIN check.
+        await replace();
+        const ipBefore = attemptCount(sqlite, ipKey);
+        const nameBefore = attemptCount(sqlite, 'login-name:a');
+        const before = dump(sqlite, ipKey);
+        const key = await confirmAccount(db, session, { pin: PIN, ip: IP });
+        assert.equal(key === undefined, true, `${crossing}: 세대 없음(200 {})`);
+        assert.equal(
+          attemptCount(sqlite, ipKey) - ipBefore,
+          1,
+          `${crossing}: IP +1`,
+        );
+        assert.equal(
+          attemptCount(sqlite, 'login-name:a'),
+          nameBefore,
+          `${crossing}: 새 계정의 아이디 시도 그대로`,
+        );
+        assert.equal(
+          dump(sqlite, ipKey) === before,
+          true,
+          `${crossing}: IP 행 밖의 모든 행 그대로`,
+        );
+        assert.equal(
+          await sessionUser(db, newToken),
+          'a',
+          `${crossing}: 새 세션`,
+        );
+        continue;
+      }
+      const key = (await confirmAccount(db, session, { pin: PIN, ip: IP }))!;
+      await replace();
       assert.equal(
         key.salt === session.salt,
         true,
@@ -880,6 +927,79 @@ void test(
           ['b'],
           `${failing}: ${id} 정리됨`,
         );
+    }
+  },
+);
+
+void test(
+  'I13 탈퇴 비밀번호 확인은 인증한 세대가 남아 있을 때만 아이디 시도를 세고, 사라진 세대는 IP만 세고 200으로 끝난다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    const tooMany = '시도가 너무 많아요. 15분 후 다시 시도해 주세요.';
+    // '삭제됨': the generation is gone and nobody signed up again.
+    // '재가입': the same ID signed up again with the same PIN and logged in.
+    // 'IP 한도': the shared IP is at its limit, so the IP check still comes first.
+    for (const crossing of [
+      '삭제됨',
+      '재가입',
+      '틀린 PIN',
+      'IP 한도',
+    ] as const) {
+      const { sqlite, db } = sqliteDatabase();
+      const oldToken = await join(db, 'a');
+      await join(db, 'b');
+      const session = (await sessionAccount(db, oldToken))!;
+      assert.equal(
+        await deleteAccountRows(db, { name: session.name, salt: session.salt }),
+        'deleted',
+        `${crossing}: 준비`,
+      );
+      if (crossing === '재가입') {
+        await join(db, 'a', PIN, '새 에이');
+        await login(db, 'a');
+      }
+      if (crossing === 'IP 한도')
+        sqlite.prepare('UPDATE attempts SET count=50 WHERE key=?').run(ipKey);
+      const nameRow = attemptRow(sqlite, 'login-name:a');
+      const nameBefore = attemptCount(sqlite, 'login-name:a');
+      const ipBefore = attemptCount(sqlite, ipKey);
+      const before = dump(sqlite, ipKey);
+      let key: unknown = 'not called';
+      const error = await failure(
+        confirmAccount(db, session, {
+          pin: crossing === '틀린 PIN' ? OTHER_PIN : PIN,
+          ip: IP,
+        }).then((result) => {
+          key = result;
+        }),
+      );
+      if (crossing === 'IP 한도')
+        assert.equal(error, tooMany, `${crossing}: 한도 문구`);
+      else {
+        assert.equal(error, '', `${crossing}: 오류 없음`);
+        assert.equal(key === undefined, true, `${crossing}: 세대 없음(200 {})`);
+      }
+      assert.equal(
+        attemptCount(sqlite, ipKey) - ipBefore,
+        1,
+        `${crossing}: IP +1`,
+      );
+      assert.equal(
+        attemptRow(sqlite, 'login-name:a'),
+        nameRow,
+        `${crossing}: 아이디 시도 행을 만들지 않음`,
+      );
+      assert.equal(
+        attemptCount(sqlite, 'login-name:a'),
+        nameBefore,
+        `${crossing}: 아이디 시도 그대로`,
+      );
+      assert.equal(
+        dump(sqlite, ipKey) === before,
+        true,
+        `${crossing}: IP 행 밖의 모든 행 그대로`,
+      );
     }
   },
 );
