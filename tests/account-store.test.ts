@@ -878,3 +878,41 @@ void test('A24 연쇄로 지워지지 않는 알림 등록 행이 있으면 계�
   );
   assert.equal(same(dump(sqlite), before), true, '앞선 삭제까지 모두 롤백');
 });
+
+void test('A25 계정 삭제 batch는 시도·세션·닉네임 행이 없어 앞 세 문장이 0행이어도 계정 행을 지우면 deleted다', async () => {
+  for (const [label, files, push] of [
+    ['0000+0001', withoutPush, false],
+    ['0002까지', withPush, true],
+  ] as const) {
+    const { sqlite, db } = sqliteDatabase([...files]);
+    seed(sqlite, push);
+    // Account c has only its account row, so only the last statement changes a row.
+    const salt = randomUUID();
+    sqlite
+      .prepare('INSERT INTO accounts(name,salt,hash) VALUES(?,?,?)')
+      .run('c', salt, sha256('c-hash'));
+    const prepared = countsOf(sqlite, 'c');
+    assert.deepEqual(
+      prepared,
+      Object.fromEntries(
+        Object.keys(prepared).map((table) => [
+          table,
+          table === 'accounts' ? 1 : 0,
+        ]),
+      ),
+      `${label}: 준비(계정 행만)`,
+    );
+    const others = dump(sqlite, (row) => !belongsTo(row, 'c'));
+    assert.equal(
+      await deleteAccountRows(db, { name: 'c', salt }),
+      'deleted',
+      `${label}: 삭제됨`,
+    );
+    assert.equal(
+      count(sqlite, 'SELECT COUNT(*) AS n FROM accounts WHERE name=?', 'c'),
+      0,
+      `${label}: 계정 행 0`,
+    );
+    assert.equal(same(dump(sqlite), others), true, `${label}: 다른 행 그대로`);
+  }
+});
