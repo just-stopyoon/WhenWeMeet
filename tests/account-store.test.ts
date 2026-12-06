@@ -494,7 +494,7 @@ async function checkSessionIssue(
       change(sqlite);
       after = accountRow(sqlite, 'a');
     });
-    // The error message, or '' when a session was issued; the token is never printed.
+    // The error message, or '' when a session was issued.
     let token = '';
     const error = await failure(
       attempt(sqlite, hooked.db).then((session) => {
@@ -504,14 +504,19 @@ async function checkSessionIssue(
     );
     assert.equal(hooked.calls(), 1, `${label}: 세션 INSERT 직전에 1번 끼움`);
     assert.equal(attemptCount(sqlite, 'login-name:a'), 1, `${label}: 시도 1`);
-    assert.deepEqual(accountRow(sqlite, 'a'), after!, `${label}: 계정 그대로`);
+    // Booleans only, so a failure prints neither the salt nor the token (G8).
+    assert.equal(
+      JSON.stringify(accountRow(sqlite, 'a')) === JSON.stringify(after),
+      true,
+      `${label}: 계정 그대로`,
+    );
     if (label === '그대로') {
       assert.equal(error, '', '그대로: 세션 발급');
       assert.equal(await sessionUser(db, token), 'a');
       assert.equal(rows(sqlite, 'sessions'), 1, '그대로: 세션 1');
     } else {
       assert.equal(error, loginError, `${label}: 실패 문구`);
-      assert.equal(token, '', `${label}: 토큰 없음`);
+      assert.equal(token === '', true, `${label}: 토큰 없음`);
       assert.equal(rows(sqlite, 'sessions'), 0, `${label}: 세션 0`);
     }
   }
