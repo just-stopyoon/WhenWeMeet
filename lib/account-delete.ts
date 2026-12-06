@@ -13,7 +13,10 @@ import type { SqlBatchDatabase } from './sql';
 // passes D1 and `waitUntil`; tests replace single dependencies to put other
 // writes between the reads and the writes.
 export type AccountDeleteDeps = {
-  deleteOtherSessions(account: AccountKey, token: string): Promise<void>;
+  deleteOtherSessions(
+    account: AccountKey,
+    token: string,
+  ): Promise<'ok' | 'accountGone' | 'sessionGone'>;
   roomIds(name: string): Promise<string[]>;
   room(roomId: string, account: AccountKey): RoomEditDeps;
   deleteAccountRows(
@@ -39,13 +42,17 @@ export function accountDeleteDeps(
 
 // `token` is the raw cookie token of the current session. 'deleted' and
 // 'conditionFailed' (the confirmed account is already gone, G7b) both answer
-// 200; 'exhausted' answers 409 and step ③ has not run. Errors reach the caller.
+// 200; 'exhausted' answers 409 and step ③ has not run. 'sessionGone' (another
+// device's step ① took this session first, Q16) answers 401; it and a gone
+// account at step ① stop before step ②. Errors reach the caller.
 export async function deleteAccount(
   deps: AccountDeleteDeps,
   account: AccountKey,
   token: string,
-): Promise<'deleted' | 'conditionFailed' | 'exhausted'> {
-  await deps.deleteOtherSessions(account, token);
+): Promise<'deleted' | 'conditionFailed' | 'exhausted' | 'sessionGone'> {
+  const state = await deps.deleteOtherSessions(account, token);
+  if (state === 'accountGone') return 'conditionFailed';
+  if (state === 'sessionGone') return state;
   for (const roomId of await deps.roomIds(account.name)) {
     const { outcome } = await editRoom(deps.room(roomId, account), {
       actor: account.name,

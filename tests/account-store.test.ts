@@ -11,6 +11,7 @@ import {
   sessionHash,
   sessionUser,
   signUp,
+  type SessionAccount,
 } from '../lib/account-store';
 import { initialize } from '../lib/room-store';
 import type { SqlBatchDatabase } from '../lib/sql';
@@ -553,6 +554,13 @@ const saltOf = (sqlite: Sqlite, name: string) =>
       | { salt: string }
       | undefined
   )?.salt ?? '';
+// The stored generation of `name`, as account deletion's sign-in read gives it (T6).
+const generationOf = (db: SqlBatchDatabase, name: string) =>
+  db
+    .prepare('SELECT name, salt, hash FROM accounts WHERE name=?')
+    .bind(name)
+    .first<SessionAccount>()
+    .then((account) => account!);
 const addSession = (sqlite: Sqlite, raw: string, name: string) =>
   sqlite
     .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
@@ -647,7 +655,9 @@ void test('A17 탈퇴 비밀번호 확인은 형식이 틀리면 로그인과 �
     addAccount(sqlite, 'a', PIN);
     const before = dump(sqlite);
     assert.equal(
-      await failure(confirmAccount(db, { name: 'a', pin, ip: IP })),
+      await failure(
+        confirmAccount(db, await generationOf(db, 'a'), { pin, ip: IP }),
+      ),
       shapeError,
       `${label}: 형식 문구`,
     );
@@ -671,9 +681,11 @@ void test('A18 탈퇴 비밀번호 확인은 맞든 틀리든 시도를 1씩 세
     const before = dump(sqlite, others);
     let key: { name: string; salt: string } | undefined;
     const error = await failure(
-      confirmAccount(db, { name: 'a', pin, ip: IP }).then((result) => {
-        key = result;
-      }),
+      confirmAccount(db, await generationOf(db, 'a'), { pin, ip: IP }).then(
+        (result) => {
+          key = result;
+        },
+      ),
     );
     assert.equal(attemptCount(sqlite, ipKey) - ip, 1, `${label}: IP +1`);
     assert.equal(
@@ -710,7 +722,11 @@ void test('A19 탈퇴 비밀번호 확인은 로그인과 아이디 시도 한�
   const login = (db: SqlBatchDatabase, pin: string) =>
     failure(logIn(db, { name: 'a', pin, ip: IP }));
   const confirm = (db: SqlBatchDatabase, pin: string) =>
-    failure(confirmAccount(db, { name: 'a', pin, ip: IP }));
+    failure(
+      generationOf(db, 'a').then((account) =>
+        confirmAccount(db, account, { pin, ip: IP }),
+      ),
+    );
   for (const [label, first, wrong, then] of [
     ['로그인 10 → 탈퇴 11번째', login, loginError, confirm],
     ['탈퇴 10 → 로그인 11번째', confirm, pinError, login],
@@ -733,13 +749,17 @@ void test('A20 탈퇴 비밀번호 확인은 로그인과 IP 한도를 함께 �
       loginError,
     );
   assert.equal(
-    await failure(confirmAccount(db, { name: 'a', pin: PIN, ip: IP })),
+    await failure(
+      confirmAccount(db, await generationOf(db, 'a'), { pin: PIN, ip: IP }),
+    ),
     '',
     '50번째 통과',
   );
   assert.equal(attemptCount(sqlite, 'login-name:a'), 1, '50번째 ID 1');
   assert.equal(
-    await failure(confirmAccount(db, { name: 'a', pin: PIN, ip: IP })),
+    await failure(
+      confirmAccount(db, await generationOf(db, 'a'), { pin: PIN, ip: IP }),
+    ),
     tooMany,
     '51번째 거절',
   );

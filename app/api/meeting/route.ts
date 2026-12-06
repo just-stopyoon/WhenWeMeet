@@ -5,6 +5,7 @@ import {
   limitActions,
   logIn,
   logOut,
+  sessionAccount,
   sessionHash,
   sessionUser,
   signUp,
@@ -131,20 +132,17 @@ export async function POST(req: Request) {
         },
       );
     }
-    const user = await sessionUser(db(), cookieToken(req));
-    if (!user) return reply({ error: '다시 로그인해 주세요.' }, 401);
-    if (a.type === 'logout') {
-      await logOut(db(), cookieToken(req));
-      return reply({}, 200, { 'Set-Cookie': cookie(req, '', 0) });
-    }
     if (a.type === 'deleteAccount') {
-      if (a.account !== user)
+      // Issue #36 Q16: the session and its account generation in one read;
+      // the PIN check and every deletion write use that generation.
+      const session = await sessionAccount(db(), cookieToken(req));
+      if (!session) return reply({ error: '다시 로그인해 주세요.' }, 401);
+      if (a.account !== session.name)
         return reply(
           { error: '로그인한 계정이 바뀌었어요. 다시 확인해 주세요.' },
           400,
         );
-      const account = await confirmAccount(db(), {
-        name: user,
+      const account = await confirmAccount(db(), session, {
         pin: a.pin,
         ip: req.headers.get('cf-connecting-ip'),
       });
@@ -155,8 +153,16 @@ export async function POST(req: Request) {
       );
       if (result === 'exhausted')
         return reply(roomSaveConflict.body, roomSaveConflict.status);
+      if (result === 'sessionGone')
+        return reply({ error: '다시 로그인해 주세요.' }, 401);
       // No Set-Cookie (G1): another tab may have signed in to another account.
       return reply({});
+    }
+    const user = await sessionUser(db(), cookieToken(req));
+    if (!user) return reply({ error: '다시 로그인해 주세요.' }, 401);
+    if (a.type === 'logout') {
+      await logOut(db(), cookieToken(req));
+      return reply({}, 200, { 'Set-Cookie': cookie(req, '', 0) });
     }
     await limitActions(db(), user);
     if (a.type === 'pushSubscribe') {

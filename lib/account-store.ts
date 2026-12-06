@@ -74,10 +74,9 @@ async function pinSalt(db: SqlDatabase, name: string, pin: string) {
   if (account && (await pinHash(pin, account.salt)) === account.hash)
     return account.salt;
 }
-async function openSession(db: SqlDatabase, name: string, pin: string) {
-  const salt = await pinSalt(db, name, pin);
-  if (salt === undefined)
-    throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
+// Issue #36 (Q16·Q17): `salt` is the account generation the caller made
+// (signup) or checked the PIN with (login), never one read again here.
+async function openSession(db: SqlDatabase, name: string, salt: string) {
   const token = crypto.randomUUID() + crypto.randomUUID();
   // Issue #36 (Q17): only the account whose salt the PIN was checked with gets
   // a session, so a login that overlaps account deletion or re-signup fails.
@@ -124,11 +123,14 @@ export async function signUp(
       return 'duplicate';
     throw error;
   }
-  return openSession(db, name, pin);
+  return openSession(db, name, salt);
 }
 export async function logIn(db: SqlDatabase, entry: Entry) {
   const { name, pin } = await checkEntry(db, entry);
-  return openSession(db, name, pin);
+  const salt = await pinSalt(db, name, pin);
+  if (salt === undefined)
+    throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
+  return openSession(db, name, salt);
 }
 // The Worker clock decides validity; an expired row stays until initialize removes it.
 export async function sessionUser(db: SqlDatabase, token: string) {
@@ -155,30 +157,64 @@ export const limitActions = (db: SqlDatabase, user: string) =>
 type AccountKey = { name: string; salt: string };
 const accountExists = 'EXISTS (SELECT 1 FROM accounts WHERE name=? AND salt=?)';
 
+export type SessionAccount = AccountKey & { hash: string };
+
+// Account deletion's sign-in check (issue #36 Q16): the valid session and the
+// account generation it belongs to, read in one statement. A session row only
+// ever belongs to the generation it was made for: it is inserted under that
+// salt and deleted in the same transaction as that account row (step ③).
+export async function sessionAccount(db: SqlDatabase, token: string) {
+  return (
+    (await db
+      .prepare(
+        'SELECT a.name, a.salt, a.hash FROM sessions s JOIN accounts a ON a.name = s.name WHERE s.token = ? AND s.expires > ?',
+      )
+      .bind(await digest(token), Date.now())
+      .first<SessionAccount>()) ?? undefined
+  );
+}
 // The PIN check for account deletion (G3): the same shape check and attempt
-// limits as login, then the stored hash. It opens no session.
+// limits as login, then the hash of the generation `sessionAccount` read, not
+// the account row as it is now. It opens no session.
 export async function confirmAccount(
   db: SqlDatabase,
-  entry: Entry,
+  account: SessionAccount,
+  entry: Omit<Entry, 'name'>,
 ): Promise<AccountKey> {
-  const { name, pin } = await checkEntry(db, entry);
-  const salt = await pinSalt(db, name, pin);
-  if (salt === undefined) throw new Error('비밀번호를 확인해 주세요.');
-  return { name, salt };
+  const { pin } = await checkEntry(db, { ...entry, name: account.name });
+  if ((await pinHash(pin, account.salt)) !== account.hash)
+    throw new Error('비밀번호를 확인해 주세요.');
+  return { name: account.name, salt: account.salt };
 }
-// Step ①: the account's sessions on other devices. `token` is the raw cookie
-// token of the current session, which stays until step ③.
+// Step ①: the account's sessions on other devices, deleted only while this
+// generation exists and the current session is still valid, checked in the
+// same statement. `token` is the raw cookie token of the current session,
+// which stays until step ③. 'accountGone' wins over 'sessionGone'.
 export async function deleteOtherSessions(
   db: SqlDatabase,
   account: AccountKey,
   token: string,
-) {
+): Promise<'ok' | 'accountGone' | 'sessionGone'> {
+  const { name, salt } = account;
+  const hash = await digest(token);
+  const now = Date.now();
+  const current =
+    'EXISTS (SELECT 1 FROM sessions WHERE token=? AND name=? AND expires>?)';
   await db
     .prepare(
-      `DELETE FROM sessions WHERE name=? AND token<>? AND ${accountExists}`,
+      `DELETE FROM sessions WHERE name=? AND token<>? AND ${accountExists} AND ${current}`,
     )
-    .bind(account.name, await digest(token), account.name, account.salt)
+    .bind(name, hash, name, salt, hash, name, now)
     .run();
+  // Both conditions only turn from true to false (a salt never comes back, a
+  // deleted token never returns), so both true now means the DELETE ran with
+  // both true.
+  const state = await db
+    .prepare(`SELECT ${accountExists} AS account, ${current} AS session`)
+    .bind(name, salt, hash, name, now)
+    .first<{ account: number; session: number }>();
+  if (!state?.account) return 'accountGone';
+  return state.session ? 'ok' : 'sessionGone';
 }
 // Step ③ in one transaction, the account row last. Alert registrations go with
 // their sessions (ON DELETE CASCADE), so the same SQL runs without the 0002
