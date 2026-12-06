@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { test, expect } from '@playwright/test';
 import {
   addDays,
@@ -29,7 +30,13 @@ type Reply = {
 };
 type Row = Record<string, unknown>;
 
-const replies: { cacheControl: string | null; text: string }[] = [];
+type Kept = {
+  request: string;
+  status: number;
+  cacheControl: string | null;
+  text: string;
+};
+const replies: Kept[] = [];
 const deletionReplies: string[] = [];
 // Every PIN this file sends, fixed before the run (issue #36 T6): no random or
 // derived value. The five account PINs differ from each other and from the
@@ -48,7 +55,212 @@ const MALFORMED_PINS: readonly unknown[] = [
   '270',
   '94172',
 ];
-const pins: readonly string[] = Object.values(PIN);
+// The nine notations looked for in every raw reply and server log line: the
+// five account PINs and the digits of the four malformed inputs that have any
+// (null and the missing key have none). Reports name them, never show them.
+const marks: readonly { label: string; value: string }[] = [
+  ...Object.entries(PIN).map(([key, value]) => ({
+    label: `PIN.${key}`,
+    value,
+  })),
+  ...MALFORMED_PINS.flatMap((pin): string[] =>
+    typeof pin === 'number' || typeof pin === 'string'
+      ? [String(pin)]
+      : Array.isArray(pin)
+        ? pin.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+  ).map((value, i) => ({ label: `MALFORMED#${i}`, value })),
+];
+type Mark = { label: string; value: string };
+// How one occurrence is judged (issue #36 T6 boundary rule):
+// - bounded: no ASCII letter or digit right before or after it, so the whole
+//   string, a JSON number, or one after a phrase and a separator. Fails.
+// - number value: a JSON number equal to a notation however it is written.
+//   Fails.
+// - glued: joined to a letter or digit (part of a longer token). Recorded.
+// - server link id: a whole hyphen-separated group of a link id the server
+//   makes with crypto.randomUUID() (lib/room-actions.ts addLink), read at
+//   $.room.links[].id or $.rooms[].links[].id. Recorded.
+type Notice = {
+  label: string;
+  offset: number | null;
+  path: string | null;
+  class: 'bounded' | 'number value' | 'glued' | 'server link id';
+};
+const failing = (notices: readonly { class: string }[]) =>
+  notices.filter(
+    (notice) => notice.class === 'bounded' || notice.class === 'number value',
+  );
+const glue = /[0-9A-Za-z]/;
+const linkId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const linkIdPath = /^\$\.(room|rooms\[\d+\])\.links\[\d+\]\.id$/;
+// Every occurrence of every notation in `text`, by label and offset only.
+function hitsIn(text: string, list: readonly Mark[] = marks) {
+  const hits: { label: string; offset: number; bounded: boolean }[] = [];
+  for (const { label, value } of list)
+    for (
+      let offset = text.indexOf(value);
+      offset !== -1;
+      offset = text.indexOf(value, offset + 1)
+    )
+      hits.push({
+        label,
+        offset,
+        bounded:
+          !glue.test(text[offset - 1] ?? '') &&
+          !glue.test(text[offset + value.length] ?? ''),
+      });
+  return hits;
+}
+// Every string and number in a parsed reply, with its JSON path. A key that
+// holds a notation is shown as <key>, so a path never carries one.
+function leaves(
+  value: unknown,
+  list: readonly Mark[],
+  path = '$',
+): [string, string | number][] {
+  if (typeof value === 'string' || typeof value === 'number')
+    return [[path, value]];
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).flatMap(([key, entry]) =>
+    leaves(
+      entry,
+      list,
+      path +
+        (Array.isArray(value)
+          ? `[${key}]`
+          : hitsIn(key, list).length > 0
+            ? '.<key>'
+            : `.${key}`),
+    ),
+  );
+}
+// Where the notations sit in one raw reply: labels, offsets, JSON paths and
+// classes, with no part of the text itself.
+function noticesIn(text: string, list: readonly Mark[] = marks): Notice[] {
+  let parsed: [string, string | number][] = [];
+  try {
+    parsed = leaves(JSON.parse(text) as unknown, list);
+  } catch {
+    // Not JSON: only the raw text is checked.
+  }
+  // Spans of link ids whose every appearance in the reply is at a link id path.
+  const spans: [number, number][] = [];
+  for (const id of new Set(
+    parsed.flatMap(([path, leaf]) =>
+      typeof leaf === 'string' && linkIdPath.test(path) && linkId.test(leaf)
+        ? [leaf]
+        : [],
+    ),
+  )) {
+    const atPath = parsed.filter(
+      ([path, leaf]) => leaf === id && linkIdPath.test(path),
+    ).length;
+    const everywhere = parsed.filter(([, leaf]) => leaf === id).length;
+    const literal = `"${id}"`;
+    const raw: number[] = [];
+    for (
+      let at = text.indexOf(literal);
+      at !== -1;
+      at = text.indexOf(literal, at + 1)
+    )
+      raw.push(at);
+    if (atPath === everywhere && raw.length === atPath)
+      for (const at of raw) spans.push([at + 1, at + 1 + id.length]);
+  }
+  const length = (label: string) =>
+    list.find((mark) => mark.label === label)!.value.length;
+  return [
+    ...hitsIn(text, list).map(
+      ({ label, offset, bounded }): Notice => ({
+        label,
+        offset,
+        path: null,
+        class: !bounded
+          ? 'glued'
+          : spans.some(
+                ([from, to]) => offset >= from && offset + length(label) <= to,
+              )
+            ? 'server link id'
+            : 'bounded',
+      }),
+    ),
+    ...parsed.flatMap(([path, leaf]) =>
+      typeof leaf === 'number'
+        ? list
+            .filter((mark) => leaf === Number(mark.value))
+            .map(
+              (mark): Notice => ({
+                label: mark.label,
+                offset: null,
+                path,
+                class: 'number value',
+              }),
+            )
+        : [],
+    ),
+  ];
+}
+// The JSON paths holding any notation, for locating a failure.
+const pathsOf = (text: string, list: readonly Mark[] = marks) => {
+  try {
+    return leaves(JSON.parse(text) as unknown, list)
+      .filter(
+        ([path, leaf]) =>
+          path.includes('<key>') || hitsIn(String(leaf), list).length > 0,
+      )
+      .map(([path]) => path);
+  } catch {
+    return ['(not JSON)'];
+  }
+};
+function replyHits(reply: Kept, index: number) {
+  const notices = noticesIn(reply.text);
+  if (notices.length === 0) return [];
+  const paths = pathsOf(reply.text);
+  return notices.map((notice) => ({
+    source: 'reply',
+    index,
+    request: reply.request,
+    status: reply.status,
+    paths,
+    ...notice,
+  }));
+}
+// Server log lines, each as written (raw) and as a copy without ANSI SGR
+// codes. Inside the duration digits at the end of a Wrangler request line is
+// allowed; a glued occurrence is recorded; any other is unclassified.
+const requestLine =
+  /^\[wrangler:info\] (GET|POST) \/api\/meeting \d{3} [A-Za-z ]+ \(\d+ms\)$/;
+function logNotices(log: string, list: readonly Mark[] = marks) {
+  const durationAtEnd = new RegExp(`\\((\\d+)ms\\)(?:${ansiSgr.source})*\\s*$`);
+  return log.split('\n').flatMap((raw, line) => {
+    const copy = raw.replace(ansiSgr, '').trim();
+    const isRequest = requestLine.test(copy);
+    return (['raw', 'ansi-free copy'] as const).flatMap((form) => {
+      const text = form === 'raw' ? raw : copy;
+      const duration = text.match(durationAtEnd);
+      const from = duration ? duration.index! + 1 : -1;
+      const to = duration ? from + duration[1]!.length : -1;
+      return hitsIn(text, list).map(({ label, offset, bounded }) => ({
+        source: 'server log',
+        line,
+        form,
+        label,
+        offset,
+        class:
+          isRequest &&
+          offset >= from &&
+          offset + list.find((m) => m.label === label)!.value.length <= to
+            ? 'wrangler request duration'
+            : bounded
+              ? 'unclassified'
+              : 'glued',
+      }));
+    });
+  });
+}
 let base = '';
 let logStart = 0;
 
@@ -115,7 +327,24 @@ async function send(
     body: post ? (options.raw ?? JSON.stringify(payload)) : undefined,
   });
   const text = await response.text();
-  replies.push({ cacheControl: response.headers.get('cache-control'), text });
+  const kept: Kept = {
+    request:
+      options.raw !== undefined
+        ? 'raw'
+        : post
+          ? String((payload as { type?: unknown }).type)
+          : 'GET',
+    status: response.status,
+    cacheControl: response.headers.get('cache-control'),
+    text,
+  };
+  replies.push(kept);
+  // Checked here as well as in A-API7: a failure on the way stops the serial
+  // tests before A-API7 runs. Locations only, never the reply text.
+  expect(
+    failing(replyHits(kept, replies.length - 1)),
+    'reply holds none of the nine notations',
+  ).toEqual([]);
   let body: unknown;
   try {
     body = JSON.parse(text) as unknown;
@@ -130,16 +359,24 @@ async function send(
   };
 }
 const get = (session: Session | null) => send(session?.token ?? null);
+const userOf = (reply: Reply) => (reply.body as { user?: unknown }).user;
+// Only the named fields of a listed room (names and stages, never ids or keys).
+const fields = (room: Room | undefined, ...keys: (keyof Room)[]) =>
+  room && Object.fromEntries(keys.map((key) => [key, room[key]]));
 
+// Compared as booleans so a failing reply body never reaches the report.
 function expectError(reply: Reply, status: number, message: string) {
   expect(reply.status).toBe(status);
-  expect(reply.body).toEqual({ error: message });
+  expect(
+    isDeepStrictEqual(reply.body, { error: message }),
+    `body is { error: '${message}' }`,
+  ).toBe(true);
 }
 
 function tokenOf(reply: Reply) {
   expect(reply.status).toBe(200);
   const token = reply.setCookie?.match(/^wwm_session=([^;]+);/)?.[1];
-  expect(token, 'session cookie').toBeTruthy();
+  expect(Boolean(token), 'session cookie').toBe(true);
   return token!;
 }
 
@@ -165,7 +402,7 @@ async function act(session: Session, payload: RoomRequest): Promise<Room> {
   const reply = await send(session.token, payload);
   expect(reply.status, `${payload.type} request`).toBe(200);
   const room = (reply.body as { room: Room | null }).room;
-  expect(room, `${payload.type} returned a room`).toBeTruthy();
+  expect(Boolean(room), `${payload.type} returned a room`).toBe(true);
   return room!;
 }
 
@@ -304,6 +541,70 @@ async function subscription() {
   };
 }
 
+// The boundary rule against a made-up notation (never one of the nine): what
+// must fail and what is only recorded. Only classes reach the report.
+test('A-API7 대조: 합성 표식의 경계·숫자값 노출은 잡고 이어진 글자·서버 링크 ID 안은 기록만 한다', () => {
+  const probe: readonly Mark[] = [{ label: 'SYN', value: '7395' }];
+  const id = 'abcdefab-7395-4abc-8abc-abcdefabcdef';
+  const esc = String.fromCharCode(27);
+  const replyCases: [string, Notice['class'][]][] = [
+    ['{"error":"7395"}', ['bounded']],
+    ['{"n":7395}', ['bounded', 'number value']],
+    ['{"n":7395.0}', ['bounded', 'number value']],
+    ['{"n":7.395e3}', ['number value']],
+    ['{"7395":1}', ['bounded']],
+    ['{"error":"비밀번호 7395"}', ['bounded']],
+    ['{"error":"pin=7395"}', ['bounded']],
+    ['{"error":"PIN:7395"}', ['bounded']],
+    ['7395', ['bounded', 'number value']],
+    ['pin 7395', ['bounded']],
+    ['{"error":"f7395"}', ['glued']],
+    ['{"error":"7395f"}', ['glued']],
+    [`{"room":{"links":[{"id":"${id}"}]}}`, ['server link id']],
+    [`{"rooms":[{"links":[{"id":"${id}"}]}]}`, ['server link id']],
+    [`{"error":"${id}"}`, ['bounded']],
+    [`{"room":{"id":"${id}"}}`, ['bounded']],
+    [
+      `{"room":{"links":[{"id":"${id}"}]},"error":"${id}"}`,
+      ['bounded', 'bounded'],
+    ],
+    ['{"room":{"links":[{"id":"x-7395"}]}}', ['bounded']],
+    ['{"ok":true}', []],
+  ];
+  const logCases: [string, string[]][] = [
+    [
+      `${esc}[32m[wrangler:info]${esc}[0m POST /api/meeting 200 OK (7395ms)`,
+      ['wrangler request duration', 'wrangler request duration'],
+    ],
+    ['pin 7395', ['unclassified', 'unclassified']],
+    [
+      '[wrangler:info] POST /api/meeting 200 OK (12ms) 7395',
+      ['unclassified', 'unclassified'],
+    ],
+    [`${esc}[1m7395${esc}[0m`, ['glued', 'unclassified']],
+    ['abc7395', ['glued', 'glued']],
+  ];
+  expect(
+    [...replyCases, ...logCases].every(
+      ([sample]) => hitsIn(sample).length === 0,
+    ),
+    'samples hold none of the nine notations',
+  ).toBe(true);
+  expect(
+    replyCases.map(([sample]) => noticesIn(sample, probe).map((n) => n.class)),
+  ).toEqual(replyCases.map(([, classes]) => classes));
+  expect(
+    replyCases.map(([sample]) => failing(noticesIn(sample, probe)).length > 0),
+  ).toEqual(
+    replyCases.map(([, classes]) =>
+      classes.some((c) => c === 'bounded' || c === 'number value'),
+    ),
+  );
+  expect(
+    logCases.map(([sample]) => logNotices(sample, probe).map((n) => n.class)),
+  ).toEqual(logCases.map(([, classes]) => classes));
+});
+
 test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
   test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
@@ -373,7 +674,9 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
       member: a.name,
     } satisfies MeetingRequest);
     expect(left.status).toBe(200);
-    expect(left.body).toEqual({ room: null });
+    expect(isDeepStrictEqual(left.body, { room: null }), 'room: null').toBe(
+      true,
+    );
     r.r7 = await newRoom(b, [c, a]);
     await toFinal(r.r7, b, [b, c, a]);
     await addLink(a, r.r7, 'r7-a');
@@ -422,7 +725,7 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
     );
     expect(accountRows(a.name)).toEqual(rows);
     expect(roomRows(Object.keys(before))).toEqual(before);
-    expect((await get(a)).body).toMatchObject({ user: a.name });
+    expect(userOf(await get(a)) === a.name, 'still signed in as A').toBe(true);
   });
 
   test('A-API3: 계정 불일치·형식 오류는 세지 않고 틀린 PIN은 시도만 센다', async () => {
@@ -464,14 +767,17 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
 
     const reply = await deletionOf(a, a.pin);
     expect(reply.status).toBe(200);
-    expect(reply.text).toBe('{}');
+    expect(reply.text === '{}', 'reply is {}').toBe(true);
     // Compared as a boolean so a failure never prints a cookie.
     expect(reply.setCookie === null).toBe(true);
 
     for (const session of [a, a2]) {
       const snapshot = await get(session);
       expect(snapshot.status).toBe(200);
-      expect(snapshot.body).toEqual({ user: '', rooms: [] });
+      expect(
+        isDeepStrictEqual(snapshot.body, { user: '', rooms: [] }),
+        'signed out: { user: "", rooms: [] }',
+      ).toBe(true);
     }
     expectError(
       await send(a2.token, { type: 'join', code: r.r1.code }),
@@ -507,24 +813,24 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
     };
     const seenByB = await list(b);
     const seenByC = await list(c);
-    expect(seenByB[r.r2.id]).toBeUndefined();
-    expect(seenByB[r.r1.id]).toMatchObject({
+    expect(r.r2.id in seenByB, 'R2 listed').toBe(false);
+    expect(fields(seenByB[r.r1.id], 'host', 'members', 'stage')).toEqual({
       host: b.name,
       members: [b.name],
       stage: 'schedule',
     });
     for (const seen of [seenByB, seenByC])
-      expect(seen[r.r3.id]).toMatchObject({
+      expect(fields(seen[r.r3.id], 'stage', 'members', 'attendees')).toEqual({
         stage: 'region',
         members: [b.name, c.name],
         attendees: [b.name, c.name],
       });
-    expect(seenByB[r.r3b.id]).toMatchObject({
+    expect(fields(seenByB[r.r3b.id], 'stage', 'members', 'attendees')).toEqual({
       stage: 'confirm',
       members: [b.name],
       attendees: [b.name],
     });
-    expect(seenByB[r.r4.id]).toMatchObject({
+    expect(fields(seenByB[r.r4.id], 'stage', 'host', 'members')).toEqual({
       stage: 'closed',
       host: b.name,
       members: [b.name],
@@ -594,8 +900,10 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
       pin,
     } satisfies MeetingRequest);
     const renewed: Session = { name, pin, token: tokenOf(again) };
-    expect((again.body as { rooms: Room[] }).rooms).toEqual([]);
-    expect((await get(renewed)).body).toMatchObject({ user: name, rooms: [] });
+    expect((again.body as { rooms: Room[] }).rooms.length).toBe(0);
+    const renewedList = await get(renewed);
+    expect(userOf(renewedList) === name, 'signed in as the new A').toBe(true);
+    expect((renewedList.body as { rooms: Room[] }).rooms.length).toBe(0);
     expectError(
       await send(renewed.token, {
         type: 'deleteLink',
@@ -611,53 +919,48 @@ test.describe('회원 탈퇴 API(세 계정·두 세션)', () => {
     });
   });
 
-  test('A-API7: 모든 응답이 no-store이고 PIN이 응답·서버 로그에 없다', async () => {
+  test('A-API7: 모든 응답이 no-store이고 아홉 표기가 응답·서버 로그에 없다', async () => {
     expect(replies.length).toBeGreaterThan(0);
     expect(
       replies.filter((reply) => reply.cacheControl !== 'no-store').length,
     ).toBe(0);
-    // Deletion replies are fixed messages or `{}`: no digits that could
-    // match a PIN by chance, so the raw text is checked.
     expect(deletionReplies.length).toBe(14);
-    expect(
-      deletionReplies.filter((text) => pins.some((pin) => text.includes(pin)))
-        .length,
-    ).toBe(0);
-    // Other replies hold UUIDs and keys: no JSON field may be a PIN or named pin.
-    const leaks: string[] = [];
-    const walk = (value: unknown) => {
-      if (typeof value === 'string' && pins.includes(value))
-        leaks.push('value');
-      else if (Array.isArray(value)) value.forEach(walk);
+    // No JSON key named pin in any reply.
+    const pinKeys: number[] = [];
+    const walk = (value: unknown, index: number) => {
+      if (Array.isArray(value)) value.forEach((entry) => walk(entry, index));
       else if (typeof value === 'object' && value !== null)
         for (const [key, entry] of Object.entries(value)) {
-          if (key === 'pin') leaks.push('key');
-          walk(entry);
+          if (key === 'pin') pinKeys.push(index);
+          walk(entry, index);
         }
     };
-    for (const reply of replies) {
+    replies.forEach((reply, index) => {
       try {
-        walk(JSON.parse(reply.text));
+        walk(JSON.parse(reply.text), index);
       } catch {
-        leaks.push('unparsed');
+        pinKeys.push(index);
       }
-    }
-    expect(leaks).toEqual([]);
-    // Server log lines written during this file, compared on a copy without
-    // ANSI SGR codes: a PIN may only sit inside the duration at the end of a
-    // Wrangler request line.
-    const request =
-      /^\[wrangler:info\] (GET|POST) \/api\/meeting \d{3} [A-Za-z ]+ \(\d+ms\)$/;
-    const lines = readFileSync(serverLog, 'utf8')
-      .slice(logStart)
-      .split('\n')
-      .map((line) => line.replace(ansiSgr, '').trim())
-      .filter((line) => pins.some((pin) => line.includes(pin)))
-      .filter(
-        (line) =>
-          !request.test(line) ||
-          pins.some((pin) => line.replace(/\(\d+ms\)$/, '').includes(pin)),
-      );
-    expect(lines.length).toBe(0);
+    });
+    expect(pinKeys, 'replies with a pin key or not JSON').toEqual([]);
+    // Every raw reply and every server log line written during this file, by
+    // the boundary rule of noticesIn and logNotices.
+    const replyFound = replies.flatMap(replyHits);
+    const logFound = logNotices(
+      readFileSync(serverLog, 'utf8').slice(logStart),
+    );
+    test.info().annotations.push({
+      type: 'notation scan',
+      description: JSON.stringify({
+        replies: replies.length,
+        replyHits: replyFound,
+        logHits: logFound,
+      }),
+    });
+    expect(failing(replyFound), 'replies holding a notation').toEqual([]);
+    expect(
+      logFound.filter((hit) => hit.class === 'unclassified'),
+      'server log notations outside a request duration',
+    ).toEqual([]);
   });
 });
