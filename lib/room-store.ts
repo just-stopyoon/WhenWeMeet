@@ -1,7 +1,7 @@
 import type { Room } from './meeting';
 import type { UnvalidatedAction } from './room-actions';
 import { expiresOn, koreanToday } from './room-rules';
-import type { RoomRow, RoomSaveDeps } from './room-save';
+import type { RoomEditDeps, RoomRow, RoomSaveDeps } from './room-save';
 import type { SqlBatchDatabase, SqlDatabase, SqlListDatabase } from './sql';
 
 // Rooms, member nicknames and the table setup with expiry cleanup (issue #32).
@@ -109,5 +109,66 @@ export function roomRowDeps(
           )
           .run()
       ).meta.changes > 0,
+  };
+}
+
+// Account deletion (issue #36 G6): every room that still names the account as
+// a member or a link author. No expires filter: closed rooms that are still
+// stored count, and initialize() has already deleted the expired ones.
+export async function roomIdsWithAccount(db: SqlListDatabase, id: string) {
+  const result = await db
+    .prepare(
+      "SELECT id FROM rooms WHERE EXISTS (SELECT 1 FROM json_each(rooms.data, '$.members') WHERE value=?) OR EXISTS (SELECT 1 FROM json_each(rooms.data, '$.links') WHERE json_extract(value, '$.author')=?) ORDER BY id",
+    )
+    .bind(id, id)
+    .all<{ id: string }>();
+  return result.results.map((row) => row.id);
+}
+
+// The account confirmed by the PIN (issue #36 Q16). Each write below checks it
+// in the same statement, so a re-signup under the same name is never touched.
+export type AccountKey = { name: string; salt: string };
+const accountExists = 'EXISTS (SELECT 1 FROM accounts WHERE name=? AND salt=?)';
+
+// Row reads and identity-conditioned writes for editRoom (lib/room-save.ts).
+export function accountRoomDeps(
+  db: SqlDatabase,
+  roomId: string,
+  account: AccountKey,
+): Required<
+  Pick<RoomEditDeps, 'read' | 'update' | 'remove' | 'conditionHolds'>
+> {
+  const changed = async (query: string, ...values: unknown[]) =>
+    (
+      await db
+        .prepare(query)
+        .bind(...values, account.name, account.salt)
+        .run()
+    ).meta.changes > 0;
+  return {
+    read: () =>
+      db
+        .prepare('SELECT id,data,version FROM rooms WHERE id=?')
+        .bind(roomId)
+        .first<RoomRow>(),
+    update: (row, updated) =>
+      changed(
+        `UPDATE rooms SET data=?,version=version+1,expires=? WHERE id=? AND version=? AND ${accountExists}`,
+        JSON.stringify(updated),
+        expiresOn(updated),
+        row.id,
+        row.version,
+      ),
+    remove: (row) =>
+      changed(
+        `DELETE FROM rooms WHERE id=? AND version=? AND ${accountExists}`,
+        row.id,
+        row.version,
+      ),
+    conditionHolds: async () =>
+      (await db
+        .prepare('SELECT 1 FROM accounts WHERE name=? AND salt=?')
+        .bind(account.name, account.salt)
+        .first()) !== null,
   };
 }

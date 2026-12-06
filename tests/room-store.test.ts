@@ -3,10 +3,12 @@ import { mock, test } from 'node:test';
 import { newRoom, type Room } from '../lib/meeting';
 import { expiresOn } from '../lib/room-rules';
 import {
+  accountRoomDeps,
   initialize,
   insertRoom,
   listRooms,
   nicknameFor,
+  roomIdsWithAccount,
   roomRowDeps,
   withNames,
 } from '../lib/room-store';
@@ -272,4 +274,140 @@ void test('R8 initialize는 날짜와 시각을 첫 batch가 끝난 뒤에 읽�
   assert.equal(roomLeft(sqlite, 'd22'), true, "'2099-01-22' 잔존");
   assert.equal(sessionLeft(sqlite, 'after'), false, '세션 T0+1 삭제');
   assert.equal(attemptLeft(sqlite, 'after'), false, '시도 T0+1 삭제');
+});
+
+// Issue #36 T2: the account-deletion targets and identity-conditioned writes.
+const leaver = `o'%한"_`;
+function addAccount(sqlite: Sqlite, name: string, salt: string) {
+  sqlite
+    .prepare('INSERT INTO accounts(name,salt,hash) VALUES(?,?,?)')
+    .run(name, salt, 'hash');
+}
+const linkBy = (id: string, author?: string): Room['links'][number] => ({
+  id,
+  url: `https://example.com/${id}`,
+  name: id,
+  category: 'food',
+  ...(author === undefined ? {} : { author }),
+});
+
+void test('R9 정리 대상은 구성원이거나 링크 작성자인 모든 모임을 만료·종료와 관계없이 id 순서로 고른다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const similar = [`o'x한"_`, `o'%한"_x`, 'O\'%한"_'];
+  // Inserted out of id order on purpose.
+  addRoom(sqlite, room('g-both', [leaver, 'b']), '2099-02-08');
+  addRoom(
+    sqlite,
+    { ...room('a-author', ['b']), links: [linkBy('l1', leaver)] },
+    '2099-02-08',
+  );
+  addRoom(
+    sqlite,
+    { ...room('c-closed', ['b', leaver]), stage: 'closed' },
+    '2099-02-08',
+  );
+  addRoom(sqlite, room('f-expired', [leaver]), '2099-01-19');
+  addRoom(sqlite, room('b-member', ['b', leaver]), '2099-02-08');
+  addRoom(
+    sqlite,
+    {
+      ...room('d-other', ['b']),
+      links: [linkBy('l2', 'b'), linkBy('l3')],
+    },
+    '2099-02-08',
+  );
+  addRoom(
+    sqlite,
+    { ...room('e-similar', similar), links: similar.map((a) => linkBy(a, a)) },
+    '2099-02-08',
+  );
+  assert.deepEqual(await roomIdsWithAccount(db, leaver), [
+    'a-author',
+    'b-member',
+    'c-closed',
+    'f-expired',
+    'g-both',
+  ]);
+  assert.deepEqual(await roomIdsWithAccount(db, 'nobody'), [], '없는 계정');
+  assert.deepEqual(
+    await roomIdsWithAccount(db, 'b'),
+    ['a-author', 'b-member', 'c-closed', 'd-other', 'g-both'],
+    '다른 계정은 그 계정의 모임',
+  );
+});
+
+void test('R10 식별 조건 UPDATE는 계정과 version이 맞을 때만 저장하고 0행이면 조건을 다시 물을 수 있다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, leaver, 'salt-1');
+  const made = room('room-1', [leaver, 'b']);
+  await insertRoom(db, made);
+  const stored = () =>
+    sqlite
+      .prepare('SELECT data, version, expires FROM rooms WHERE id=?')
+      .get('room-1') as { data: string; version: number; expires: string };
+  const deps = accountRoomDeps(db, 'room-1', { name: leaver, salt: 'salt-1' });
+  const row = (await deps.read())!;
+  assert.equal(row.version, 0);
+  for (const [label, account] of [
+    ['다른 salt', { name: leaver, salt: 'salt-2' }],
+    ['없는 계정', { name: 'nobody', salt: 'salt-1' }],
+  ] as const) {
+    const before = stored();
+    const other = accountRoomDeps(db, 'room-1', account);
+    assert.equal(
+      await other.update(row, { ...made, title: label }),
+      false,
+      `${label}: 0행`,
+    );
+    assert.deepEqual(stored(), before, `${label}: 행 그대로`);
+    assert.equal(await other.conditionHolds(), false, `${label}: 조건 거짓`);
+  }
+  assert.equal(await deps.conditionHolds(), true, '조건 참');
+  const updated = {
+    ...made,
+    members: ['b'],
+    host: 'b',
+    stage: 'final' as const,
+    date: '2099-02-10|점심',
+  };
+  assert.equal(await deps.update(row, updated), true, '저장');
+  const saved = stored();
+  assert.equal(saved.version, 1);
+  assert.equal(saved.data, JSON.stringify(updated));
+  assert.equal(saved.expires, expiresOn(updated));
+  assert.equal(
+    await deps.update(row, { ...made, title: '늦은 저장' }),
+    false,
+    '오래된 version 0행',
+  );
+  assert.deepEqual(stored(), saved, '행 그대로');
+  assert.equal(await deps.conditionHolds(), true, 'version 충돌이면 조건 참');
+});
+
+void test('R11 식별 조건 DELETE는 계정과 version이 맞을 때만 지우고 0행이면 행이 그대로다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, leaver, 'salt-1');
+  await insertRoom(db, room('room-1', [leaver]));
+  await insertRoom(db, room('room-2', [leaver]));
+  const deps = accountRoomDeps(db, 'room-1', { name: leaver, salt: 'salt-1' });
+  const row = (await deps.read())!;
+  for (const account of [
+    { name: leaver, salt: 'salt-2' },
+    { name: 'nobody', salt: 'salt-1' },
+  ]) {
+    const other = accountRoomDeps(db, 'room-1', account);
+    assert.equal(await other.remove(row), false, '식별 불일치 0행');
+    assert.equal(roomLeft(sqlite, 'room-1'), true, '행 그대로');
+  }
+  assert.equal(
+    await deps.remove({ ...row, version: row.version + 1 }),
+    false,
+    '다른 version 0행',
+  );
+  assert.equal(roomLeft(sqlite, 'room-1'), true, '행 그대로');
+  assert.equal(await deps.remove(row), true, '삭제');
+  assert.equal(roomLeft(sqlite, 'room-1'), false, '행 없음');
+  assert.equal(roomLeft(sqlite, 'room-2'), true, '다른 모임 그대로');
+  assert.equal(await deps.read(), null, '지운 뒤 읽기 null');
 });
