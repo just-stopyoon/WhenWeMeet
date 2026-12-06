@@ -595,3 +595,52 @@ void test('권한 짝: 구성원의 deleteLink는 링크 author가 그 ID면 허
     '정리 뒤 방장: 허용',
   );
 });
+
+void test('회원 탈퇴 정리: 그 사람이 쓴 링크가 여럿이면 모두 작성자를 지우고 다른 링크와 순서는 그대로다', () => {
+  const legacy = withoutAuthor(link('l5', '친구'));
+  const links = [
+    link('l1', '방장'),
+    link('l2', '다른친구'),
+    link('l3', '친구'),
+    link('l4', '다른친구'),
+    legacy,
+  ];
+  const member = { ...cleanupRoom('final', '다른친구', false), links };
+  const left = applyAction(member, '다른친구', {
+    type: 'remove',
+    member: '다른친구',
+  });
+  for (const [label, source] of [
+    ['구성원', member],
+    ['나간 작성자', left],
+  ] as const)
+    assert.deepEqual(
+      withoutAccount(source, '다른친구')?.links,
+      [
+        links[0],
+        withoutAuthor(links[1]),
+        links[2],
+        withoutAuthor(links[3]),
+        legacy,
+      ],
+      label,
+    );
+});
+
+void test('회원 탈퇴 정리: 링크 배열의 객체가 아닌 원소는 그대로 두고 객체 링크만 정리한다', () => {
+  const odd = ['old', null, 5];
+  const mixed = [...odd, link('l2', '다른친구'), link('l3', '친구')];
+  const base = cleanupRoom('final', '다른친구', false);
+  const cases: [string, Room][] = [
+    ['구성원', base],
+    ['나간 작성자', { ...base, members: ['방장', '친구'] }],
+  ];
+  for (const [label, source] of cases) {
+    const input = { ...source, links: mixed as unknown as Room['links'] };
+    assert.deepEqual(
+      withoutAccount(input, '다른친구')?.links,
+      [...odd, withoutAuthor(link('l2', '다른친구')), link('l3', '친구')],
+      label,
+    );
+  }
+});

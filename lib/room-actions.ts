@@ -214,7 +214,8 @@ export function applyAction(
 // rooms and is never reachable as a client action.
 export function withoutAccount(source: Room, id: string): Room | null {
   const r: Room = structuredClone(source);
-  for (const link of r.links) if (link.author === id) delete link.author;
+  // Stored links are not validated: skip non-object elements, keep them as is.
+  for (const link of r.links) if (link?.author === id) delete link.author;
   if (!r.members.includes(id)) return r;
   if (r.host === id) {
     const next = r.members.find((m) => m !== id);

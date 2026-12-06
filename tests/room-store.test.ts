@@ -296,7 +296,11 @@ void test('R9 정리 대상은 구성원이거나 링크 작성자인 모든 모
   const { sqlite, db } = sqliteDatabase();
   const similar = [`o'x한"_`, `o'%한"_x`, 'O\'%한"_'];
   // Inserted out of id order on purpose.
-  addRoom(sqlite, room('g-both', [leaver, 'b']), '2099-02-08');
+  addRoom(
+    sqlite,
+    { ...room('g-both', [leaver, 'b']), links: [linkBy('l4', leaver)] },
+    '2099-02-08',
+  );
   addRoom(
     sqlite,
     { ...room('a-author', ['b']), links: [linkBy('l1', leaver)] },
@@ -410,4 +414,30 @@ void test('R11 식별 조건 DELETE는 계정과 version이 맞을 때만 지우
   assert.equal(roomLeft(sqlite, 'room-1'), false, '행 없음');
   assert.equal(roomLeft(sqlite, 'room-2'), true, '다른 모임 그대로');
   assert.equal(await deps.read(), null, '지운 뒤 읽기 null');
+});
+
+void test('R12 링크 배열에 객체가 아닌 원소가 섞여도 정리 대상을 고르고 행 JSON이 깨졌으면 실패한다', async (t) => {
+  fixClock(t);
+  const { sqlite, db } = sqliteDatabase();
+  const odd = ['old', null, 5] as unknown as Room['links'];
+  addRoom(
+    sqlite,
+    { ...room('m-unrelated', ['b']), links: [...odd, linkBy('l1', 'c')] },
+    '2099-02-08',
+  );
+  addRoom(
+    sqlite,
+    { ...room('m-target', ['b']), links: [...odd, linkBy('l2', leaver)] },
+    '2099-02-08',
+  );
+  assert.deepEqual(await roomIdsWithAccount(db, leaver), ['m-target']);
+  assert.deepEqual(
+    await roomIdsWithAccount(db, 'b'),
+    ['m-target', 'm-unrelated'],
+    '구성원 쪽',
+  );
+  sqlite
+    .prepare('INSERT INTO rooms(id,code,data,expires) VALUES(?,?,?,?)')
+    .run('z-broken', 'Z-BROKEN', 'not json', '2099-02-08');
+  await assert.rejects(roomIdsWithAccount(db, leaver), /malformed JSON/);
 });

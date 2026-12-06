@@ -115,10 +115,12 @@ export function roomRowDeps(
 // Account deletion (issue #36 G6): every room that still names the account as
 // a member or a link author. No expires filter: closed rooms that are still
 // stored count, and initialize() has already deleted the expired ones.
+// json_each returns a string element as raw text, which json_extract would
+// reject, so only object elements are read (CASE evaluates lazily).
 export async function roomIdsWithAccount(db: SqlListDatabase, id: string) {
   const result = await db
     .prepare(
-      "SELECT id FROM rooms WHERE EXISTS (SELECT 1 FROM json_each(rooms.data, '$.members') WHERE value=?) OR EXISTS (SELECT 1 FROM json_each(rooms.data, '$.links') WHERE json_extract(value, '$.author')=?) ORDER BY id",
+      "SELECT id FROM rooms WHERE EXISTS (SELECT 1 FROM json_each(rooms.data, '$.members') WHERE value=?) OR EXISTS (SELECT 1 FROM json_each(rooms.data, '$.links') WHERE CASE WHEN type='object' THEN json_extract(value, '$.author') END=?) ORDER BY id",
     )
     .bind(id, id)
     .all<{ id: string }>();
