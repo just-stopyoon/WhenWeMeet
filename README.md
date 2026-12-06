@@ -187,7 +187,7 @@ npm run test:e2e
 | `npm test`           | Node 내장 러너의 단위 테스트 401개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
-| `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
+| `npm run test:all`   | 단위 한 번, 그다음 Playwright 두 묶음(묶음마다 앱 빌드·새 서버·새 D1)  |
 
 `npm test`는 TypeScript로 `tests/*.test.ts`를 임시 폴더에 CommonJS로 컴파일하고, 저장소 `node_modules`를 `NODE_PATH`에 더해 실행한 뒤 정리합니다. Playwright는 `tests/api/`, `tests/e2e/`의 `.spec.ts`만 실행합니다. `test:e2e`의 `meeting.spec.ts`, `sheet-focus.spec.ts`, `meeting-actions.spec.ts`, `meeting-entry.spec.ts`는 실제 API/D1로 사용자 흐름·요청 payload·저장·바텀시트 포커스를 검사합니다. `timing.spec.ts`, `sheet-focus-mocked.spec.ts`, `meeting-actions-mocked.spec.ts`, `meeting-sync.spec.ts`, `meeting-schedule-sync.spec.ts`는 명시적인 모의 응답으로 한국 자정·복귀 이벤트·지연 GET 방어·강제 상태 변경·저장 실패 후 입력과 포커스·초기 조회와 폴링 주기·저장 중 중복 요청 억제·일정 초안 유지를 검증하며 D1 저장 검증을 대신하지 않습니다. `tests/meeting-contract.types.ts`의 요청·응답 계약 검사는 `npm run typecheck`에서 수행합니다.
 
@@ -207,9 +207,11 @@ npm run test:e2e
 
 API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mjs`를 실행합니다. 앱을 빌드한 뒤 **127.0.0.1:4317**에서 로컬 Wrangler를 `--local-upstream 127.0.0.1:4317`로 시작하고(Host가 운영 도메인으로 바뀌지 않게, 위 "실행"), 실행마다 만든 OS 임시 디렉터리에 D1을 저장합니다. 포트가 사용 중이면 실패하며 기존 서버를 재사용하거나 종료하지 않습니다. 실행기 자식의 준비 신호와 `/api/meeting` 응답을 확인한 후 테스트를 시작합니다. 정상 종료·테스트 실패·Ctrl+C에서는 해당 프로세스와 임시 D1을 정리합니다. 평소 쓰는 `.wrangler/`와 개발 서버는 유지합니다. macOS와 Ubuntu에서 사용하는 프로세스 종료 방식입니다.
 
+`npm run test:all`(`scripts/test-all.mjs`)은 단위 테스트를 한 번 돌린 뒤 Playwright를 두 묶음으로 나눠 차례로 실행합니다. `main`은 `api`·`chromium-360`·`chromium-430` 프로젝트(회원 탈퇴 API 시험을 뺀 전체), `account-delete`는 `api-account-delete` 프로젝트(`tests/api/account-delete.spec.ts`)입니다. 묶음마다 위 테스트 서버를 새로 띄우므로 임시 D1과 그 안의 로그인 시도 기록이 따로입니다. 제품의 공유 IP 로그인 시도 한도(`lib/account-store.ts`, 50회)는 테스트 접속 주소 하나에 걸리므로, 한 서버에서 전체를 돌리면 시험이 쓰는 시도 수가 한도를 넘습니다. 두 묶음은 4317 포트를 순서대로 씁니다. 앞 묶음이 실패해도 다음 묶음을 실행하고, 하나라도 실패하면 종료 코드 1입니다. 단위 테스트가 실패하면 Playwright를 실행하지 않습니다. `npx playwright test`를 직접 부르면 한 서버에서 모든 프로젝트를 돌려 이 한도에 닿을 수 있습니다.
+
 처음에는 단일 워커·자동 재시도 없이 실행합니다. 프로젝트별 계정 3개를 재사용하고 테스트별로 새 방을 만듭니다. 로그인·로그아웃 검사는 별도 세션을 사용합니다. 재사용용 `storageState` 파일은 만들지 않습니다. 실패 trace에는 임시 테스트 PIN·세션 쿠키가 포함될 수 있으며, 해당 계정과 세션은 실행 종료 시 임시 D1과 함께 삭제됩니다. 운영 계정·Cloudflare 토큰·운영 DB는 사용하지 않고 제품의 인증·요청 제한을 그대로 적용합니다.
 
-실패 시 `test-artifacts/server.log`, `test-results/`의 스크린샷·trace, `playwright-report/`의 HTML 보고서를 확인합니다. `npx playwright show-report`로 마지막 보고서를 열 수 있습니다. 결과물은 Git에서 제외됩니다. 테스트가 성공해도 서버 로그와 JSON 결과는 남으며 다음 실행에서 덮어씁니다.
+실패 시 `test-artifacts/server.log`, `test-results/`의 스크린샷·trace, `playwright-report/`의 HTML 보고서를 확인합니다. `npm run test:all`은 묶음이 끝날 때마다 이 다섯 가지(`server.log`·`server.json`·`results.json`·`test-results/`·`playwright-report/`)를 `test-artifacts/main/`과 `test-artifacts/account-delete/`로 옮깁니다. `npx playwright show-report`로 마지막 보고서를 열 수 있고, `test:all` 뒤에는 `npx playwright show-report test-artifacts/main/playwright-report`처럼 묶음 폴더를 지정합니다. 결과물은 Git에서 제외됩니다. 테스트가 성공해도 서버 로그와 JSON 결과는 남으며 다음 실행에서 덮어씁니다.
 
 `.github/workflows/test.yml`은 PR 및 `main` 푸시에서 타입 검사·`npm run lint:all`·전체 테스트를 실행하고, 실패 자료를 7일간 보관합니다. 새 커밋은 같은 PR/브랜치의 이전 실행을 취소합니다. 이 workflow는 배포하지 않습니다. `main` push의 `Tests`가 성공하면 `Deploy` workflow가 이어서 돕니다(아래 "배포와 마이그레이션").
 

@@ -21,7 +21,14 @@ export default defineConfig({
     actionTimeout: 10_000,
   },
   projects: [
-    { name: 'api', testMatch: 'api/**/*.spec.ts' },
+    {
+      name: 'api',
+      testMatch: 'api/**/*.spec.ts',
+      testIgnore: 'api/account-delete.spec.ts',
+    },
+    // `npm run test:all` runs this project in its own server and D1 so the
+    // shared-IP login limit (lib/account-store.ts) is not shared with the rest.
+    { name: 'api-account-delete', testMatch: 'api/account-delete.spec.ts' },
     ...[360, 430].map((width) => ({
       name: `chromium-${width}`,
       testMatch: 'e2e/**/*.spec.ts',
