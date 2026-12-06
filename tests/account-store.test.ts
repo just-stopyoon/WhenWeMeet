@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash, pbkdf2Sync, randomUUID } from 'node:crypto';
 import { mock, test } from 'node:test';
 import {
+  confirmAccount,
+  deleteAccountRows,
+  deleteOtherSessions,
   limitActions,
   logIn,
   logOut,
@@ -535,4 +538,343 @@ void test('A16 가입은 계정을 만든 뒤 세션 발급 전에 계정이 지
       await signUp(db, { name: 'a', pin: PIN, nickname: '에이', ip: IP }),
     ),
   );
+});
+
+// Issue #36 T5 (G3, G7, G7d): the PIN check for account deletion and the
+// account-side deletes. Every case starts from a new database. Salts, hashes,
+// tokens and table dumps are compared only as booleans (G8).
+const pinError = '비밀번호를 확인해 주세요.';
+const ipKey = 'login-ip:' + sha256(IP);
+const withoutPush = ['0000_shared_rooms.sql', '0001_account_profiles.sql'];
+const withPush = [...withoutPush, '0002_push_subscriptions.sql'];
+const saltOf = (sqlite: Sqlite, name: string) =>
+  (
+    sqlite.prepare('SELECT salt FROM accounts WHERE name=?').get(name) as
+      | { salt: string }
+      | undefined
+  )?.salt ?? '';
+const addSession = (sqlite: Sqlite, raw: string, name: string) =>
+  sqlite
+    .prepare('INSERT INTO sessions(token,name,expires) VALUES(?,?,?)')
+    .run(sha256(raw), name, Date.now() + 86400000);
+// A row of the account `name` in any table (account, profile, session,
+// its two attempt keys, alert registration).
+const belongsTo = (row: Record<string, unknown>, name: string) =>
+  row.name === name ||
+  row.account_id === name ||
+  row.key === 'login-name:' + name ||
+  row.key === 'action:' + name;
+// Every table's rows, optionally only those that pass `keep`.
+function dump(
+  sqlite: Sqlite,
+  keep: (row: Record<string, unknown>) => boolean = () => true,
+) {
+  const tables = (
+    sqlite
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+      )
+      .all() as { name: string }[]
+  ).map((row) => row.name);
+  return tables.map((table) => [
+    table,
+    (
+      sqlite.prepare(`SELECT * FROM ${table} ORDER BY 1`).all() as Record<
+        string,
+        unknown
+      >[]
+    ).filter(keep),
+  ]) as [string, Record<string, unknown>[]][];
+}
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+// Rows of `name` per table, as counts only.
+const countsOf = (sqlite: Sqlite, name: string) =>
+  Object.fromEntries(
+    dump(sqlite, (row) => belongsTo(row, name)).map(([table, list]) => [
+      table,
+      list.length,
+    ]),
+  );
+// Accounts a, ab and b with sessions and attempts; with the 0002 tables also
+// the server key and alert registrations on a's two sessions and b's session.
+function seed(sqlite: Sqlite, push: boolean) {
+  for (const name of ['a', 'ab', 'b']) addAccount(sqlite, name, PIN);
+  addSession(sqlite, 'a-current', 'a');
+  addSession(sqlite, 'a-phone', 'a');
+  addSession(sqlite, 'ab-session', 'ab');
+  addSession(sqlite, 'b-session', 'b');
+  for (const key of [
+    'login-name:a',
+    'action:a',
+    'login-name:ab',
+    'action:ab',
+    'login-name:b',
+    ipKey,
+  ])
+    sqlite
+      .prepare('INSERT INTO attempts(key,count,expires) VALUES(?,3,?)')
+      .run(key, Date.now() + 900000);
+  if (!push) return;
+  sqlite
+    .prepare(
+      "INSERT INTO push_vapid_keys(id,public_key,private_jwk) VALUES(1,'pub','jwk')",
+    )
+    .run();
+  for (const [endpoint, name, raw] of [
+    ['e-a-current', 'a', 'a-current'],
+    ['e-a-phone', 'a', 'a-phone'],
+    ['e-b', 'b', 'b-session'],
+  ])
+    sqlite
+      .prepare(
+        "INSERT INTO push_subscriptions(endpoint,account_id,p256dh,auth,session,generation,created) VALUES(?,?,'p','u',?,'g',0)",
+      )
+      .run(endpoint!, name!, sha256(raw!));
+}
+
+void test('A17 탈퇴 비밀번호 확인은 형식이 틀리면 로그인과 같은 문구이고 시도로 세지 않는다', async () => {
+  const pins: [string, unknown][] = [
+    ['숫자', Number(PIN)],
+    ['null', null],
+    ['배열', [PIN]],
+    ['빠짐', undefined],
+    ['3자리', '123'],
+    ['5자리', '12345'],
+  ];
+  for (const [label, pin] of pins) {
+    const { sqlite, db } = sqliteDatabase();
+    addAccount(sqlite, 'a', PIN);
+    const before = dump(sqlite);
+    assert.equal(
+      await failure(confirmAccount(db, { name: 'a', pin, ip: IP })),
+      shapeError,
+      `${label}: 형식 문구`,
+    );
+    assert.equal(attemptCount(sqlite, ipKey), 0, `${label}: IP 0`);
+    assert.equal(attemptCount(sqlite, 'login-name:a'), 0, `${label}: ID 0`);
+    assert.equal(same(dump(sqlite), before), true, `${label}: 모든 행 그대로`);
+  }
+});
+
+void test('A18 탈퇴 비밀번호 확인은 맞든 틀리든 시도를 1씩 세고 맞으면 세션 없이 계정 식별값만 돌려준다', async () => {
+  for (const [label, pin] of [
+    ['오답', WRONG_PIN],
+    ['정답', PIN],
+  ] as const) {
+    const { sqlite, db } = sqliteDatabase(withPush);
+    seed(sqlite, true);
+    const ip = attemptCount(sqlite, ipKey);
+    const id = attemptCount(sqlite, 'login-name:a');
+    const others = (row: Record<string, unknown>) =>
+      row.key !== ipKey && row.key !== 'login-name:a';
+    const before = dump(sqlite, others);
+    let key: { name: string; salt: string } | undefined;
+    const error = await failure(
+      confirmAccount(db, { name: 'a', pin, ip: IP }).then((result) => {
+        key = result;
+      }),
+    );
+    assert.equal(attemptCount(sqlite, ipKey) - ip, 1, `${label}: IP +1`);
+    assert.equal(
+      attemptCount(sqlite, 'login-name:a') - id,
+      1,
+      `${label}: ID +1`,
+    );
+    assert.equal(
+      same(dump(sqlite, others), before),
+      true,
+      `${label}: 카운터 밖의 행 그대로(세션 추가 없음)`,
+    );
+    if (label === '오답') {
+      assert.equal(error, pinError, '오답: 문구');
+      assert.equal(key === undefined, true, '오답: 식별값 없음');
+    } else {
+      assert.equal(error, '', '정답: 통과');
+      assert.equal(
+        same(Object.keys(key ?? {}).sort(), ['name', 'salt']),
+        true,
+        '정답: name·salt만',
+      );
+      assert.equal(key?.name, 'a', '정답: 이름');
+      assert.equal(
+        key?.salt === saltOf(sqlite, 'a'),
+        true,
+        '정답: 저장된 salt',
+      );
+    }
+  }
+});
+
+void test('A19 탈퇴 비밀번호 확인은 로그인과 아이디 시도 한도를 함께 써서 10번째까지 받고 11번째를 거절한다', async () => {
+  const login = (db: SqlBatchDatabase, pin: string) =>
+    failure(logIn(db, { name: 'a', pin, ip: IP }));
+  const confirm = (db: SqlBatchDatabase, pin: string) =>
+    failure(confirmAccount(db, { name: 'a', pin, ip: IP }));
+  for (const [label, first, wrong, then] of [
+    ['로그인 10 → 탈퇴 11번째', login, loginError, confirm],
+    ['탈퇴 10 → 로그인 11번째', confirm, pinError, login],
+  ] as const) {
+    const { sqlite, db } = sqliteDatabase();
+    addAccount(sqlite, 'a', PIN);
+    for (let i = 1; i <= 9; i++)
+      assert.equal(await first(db, WRONG_PIN), wrong, `${label}: ${i}번째`);
+    assert.equal(await first(db, PIN), '', `${label}: 10번째 맞는 PIN 통과`);
+    assert.equal(await then(db, PIN), tooMany, `${label}: 11번째 거절`);
+  }
+});
+
+void test('A20 탈퇴 비밀번호 확인은 로그인과 IP 한도를 함께 써서 50번째까지 받고 51번째에서는 아이디 시도를 올리지 않는다', async () => {
+  const { sqlite, db } = sqliteDatabase();
+  addAccount(sqlite, 'a', PIN);
+  for (let i = 1; i <= 49; i++)
+    assert.equal(
+      await failure(logIn(db, { name: `u${i}`, pin: PIN, ip: IP })),
+      loginError,
+    );
+  assert.equal(
+    await failure(confirmAccount(db, { name: 'a', pin: PIN, ip: IP })),
+    '',
+    '50번째 통과',
+  );
+  assert.equal(attemptCount(sqlite, 'login-name:a'), 1, '50번째 ID 1');
+  assert.equal(
+    await failure(confirmAccount(db, { name: 'a', pin: PIN, ip: IP })),
+    tooMany,
+    '51번째 거절',
+  );
+  assert.equal(attemptCount(sqlite, ipKey), 51, 'IP 51');
+  assert.equal(attemptCount(sqlite, 'login-name:a'), 1, '51번째 ID 그대로');
+});
+
+void test('A21 다른 기기 세션 삭제는 그 계정의 현재 세션과 다른 계정 세션을 남기고 다시 불러도 같다', async () => {
+  const { sqlite, db } = sqliteDatabase(withPush);
+  seed(sqlite, true);
+  const key = { name: 'a', salt: saltOf(sqlite, 'a') };
+  // Everything except a's other session and its alert registration.
+  const others = (row: Record<string, unknown>) =>
+    row.token !== sha256('a-phone') && row.endpoint !== 'e-a-phone';
+  const kept = dump(sqlite, others);
+  await deleteOtherSessions(db, key, 'a-current');
+  assert.equal(await sessionUser(db, 'a-current'), 'a', '현재 세션 남음');
+  assert.equal(await sessionUser(db, 'a-phone'), undefined, '다른 기기 세션 0');
+  assert.equal(await sessionUser(db, 'ab-session'), 'ab', '비슷한 이름 그대로');
+  assert.equal(await sessionUser(db, 'b-session'), 'b', '다른 계정 그대로');
+  assert.equal(
+    count(
+      sqlite,
+      "SELECT COUNT(*) AS n FROM push_subscriptions WHERE endpoint='e-a-phone'",
+    ),
+    0,
+    '그 세션의 알림 등록은 연쇄로 0',
+  );
+  assert.equal(same(dump(sqlite), kept), true, '나머지 모든 행 그대로');
+  await deleteOtherSessions(db, key, 'a-current');
+  assert.equal(same(dump(sqlite), kept), true, '다시 불러도 같음');
+});
+
+void test('A22 계정 삭제 batch는 두 DB에서 그 계정의 행만 지우고 다시 불러도 같다', async () => {
+  for (const [label, files, push] of [
+    ['0000+0001', withoutPush, false],
+    ['0002까지', withPush, true],
+  ] as const) {
+    const { sqlite, db } = sqliteDatabase([...files]);
+    seed(sqlite, push);
+    const key = { name: 'a', salt: saltOf(sqlite, 'a') };
+    const expected: Record<string, number> = {
+      account_profiles: 1,
+      accounts: 1,
+      attempts: 2,
+      rooms: 0,
+      sessions: 2,
+    };
+    if (push)
+      Object.assign(expected, { push_subscriptions: 2, push_vapid_keys: 0 });
+    assert.deepEqual(countsOf(sqlite, 'a'), expected, `${label}: 준비`);
+    const others = dump(sqlite, (row) => !belongsTo(row, 'a'));
+    assert.equal(
+      await deleteAccountRows(db, key),
+      'deleted',
+      `${label}: 삭제됨`,
+    );
+    assert.deepEqual(
+      countsOf(sqlite, 'a'),
+      Object.fromEntries(Object.keys(expected).map((table) => [table, 0])),
+      `${label}: 그 계정 행 0`,
+    );
+    assert.equal(attemptCount(sqlite, ipKey), 3, `${label}: login-ip 그대로`);
+    assert.equal(same(dump(sqlite), others), true, `${label}: 다른 행 그대로`);
+    assert.equal(
+      await deleteAccountRows(db, key),
+      'conditionFailed',
+      `${label}: 다시 부르면 계정 없음`,
+    );
+    assert.equal(
+      same(dump(sqlite), others),
+      true,
+      `${label}: 다시 불러도 같음`,
+    );
+  }
+});
+
+void test('A23 같은 아이디로 다시 가입한 계정은 옛 식별값의 세션 삭제와 계정 삭제가 건드리지 않는다', async () => {
+  for (const [label, files, push] of [
+    ['0000+0001', withoutPush, false],
+    ['0002까지', withPush, true],
+  ] as const) {
+    const { sqlite, db } = sqliteDatabase([...files]);
+    seed(sqlite, push);
+    const old = { name: 'a', salt: saltOf(sqlite, 'a') };
+    // The old account is gone and the same ID signed up again with new rows.
+    sqlite.prepare("DELETE FROM sessions WHERE name='a'").run();
+    removeAccount(sqlite, 'a');
+    addAccount(sqlite, 'a', OTHER_PIN, '새 에이');
+    addSession(sqlite, 'new-a-1', 'a');
+    addSession(sqlite, 'new-a-2', 'a');
+    if (push)
+      sqlite
+        .prepare(
+          "INSERT INTO push_subscriptions(endpoint,account_id,p256dh,auth,session,generation,created) VALUES('e-new-a','a','p','u',?,'g',0)",
+        )
+        .run(sha256('new-a-2'));
+    assert.equal(
+      old.salt === saltOf(sqlite, 'a'),
+      false,
+      `${label}: salt 바뀜`,
+    );
+    const before = dump(sqlite);
+    await deleteOtherSessions(db, old, 'new-a-1');
+    assert.equal(same(dump(sqlite), before), true, `${label}: 세션 삭제 0`);
+    assert.equal(
+      await deleteAccountRows(db, old),
+      'conditionFailed',
+      `${label}: 계정 없음`,
+    );
+    assert.equal(same(dump(sqlite), before), true, `${label}: 모든 행 그대로`);
+    assert.equal(
+      await sessionUser(db, 'new-a-2'),
+      'a',
+      `${label}: 새 세션 유효`,
+    );
+  }
+});
+
+void test('A24 연쇄로 지워지지 않는 알림 등록 행이 있으면 계정 삭제 batch가 외래 키 오류로 실패하고 모든 행이 그대로다', async () => {
+  const { sqlite, db } = sqliteDatabase(withPush);
+  seed(sqlite, true);
+  // Invariant broken on purpose: a's registration on b's session.
+  sqlite
+    .prepare(
+      "INSERT INTO push_subscriptions(endpoint,account_id,p256dh,auth,session,generation,created) VALUES('e-stray','a','p','u',?,'g',0)",
+    )
+    .run(sha256('b-session'));
+  const key = { name: 'a', salt: saltOf(sqlite, 'a') };
+  const before = dump(sqlite);
+  const error = await failure(deleteAccountRows(db, key));
+  assert.equal(
+    /FOREIGN KEY constraint failed/.test(error),
+    true,
+    '외래 키 오류를 그대로 던짐',
+  );
+  assert.equal(same(dump(sqlite), before), true, '앞선 삭제까지 모두 롤백');
 });

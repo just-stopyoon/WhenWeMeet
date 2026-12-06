@@ -65,12 +65,18 @@ async function checkEntry(db: SqlDatabase, entry: Entry) {
   await limit(db, 'login-name:' + name, 10);
   return { name, pin };
 }
-async function openSession(db: SqlDatabase, name: string, pin: string) {
+// The stored salt when the account exists and the PIN matches it.
+async function pinSalt(db: SqlDatabase, name: string, pin: string) {
   const account = await db
     .prepare('SELECT salt, hash FROM accounts WHERE name=?')
     .bind(name)
     .first<{ salt: string; hash: string }>();
-  if (!account || (await pinHash(pin, account.salt)) !== account.hash)
+  if (account && (await pinHash(pin, account.salt)) === account.hash)
+    return account.salt;
+}
+async function openSession(db: SqlDatabase, name: string, pin: string) {
+  const salt = await pinSalt(db, name, pin);
+  if (salt === undefined)
     throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
   const token = crypto.randomUUID() + crypto.randomUUID();
   // Issue #36 (Q17): only the account whose salt the PIN was checked with gets
@@ -79,10 +85,9 @@ async function openSession(db: SqlDatabase, name: string, pin: string) {
     .prepare(
       'INSERT INTO sessions(token,name,expires) SELECT ?, name, ? FROM accounts WHERE name=? AND salt=?',
     )
-    .bind(await digest(token), Date.now() + 30 * 86400000, name, account.salt)
+    .bind(await digest(token), Date.now() + 30 * 86400000, name, salt)
     .run();
-  if (!meta.changes)
-    throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
+  if (!meta.changes) throw new Error('아이디 또는 비밀번호를 확인해 주세요.');
   return { name, token };
 }
 
@@ -143,3 +148,60 @@ export async function logOut(db: SqlDatabase, token: string) {
 }
 export const limitActions = (db: SqlDatabase, user: string) =>
   limit(db, 'action:' + user, 300);
+
+// Issue #36: the account a PIN check confirmed. Every account deletion write
+// below runs only while this exact account (same name and salt) still exists,
+// checked in the same statement, so a re-signup under the same ID is untouched.
+type AccountKey = { name: string; salt: string };
+const accountExists = 'EXISTS (SELECT 1 FROM accounts WHERE name=? AND salt=?)';
+
+// The PIN check for account deletion (G3): the same shape check and attempt
+// limits as login, then the stored hash. It opens no session.
+export async function confirmAccount(
+  db: SqlDatabase,
+  entry: Entry,
+): Promise<AccountKey> {
+  const { name, pin } = await checkEntry(db, entry);
+  const salt = await pinSalt(db, name, pin);
+  if (salt === undefined) throw new Error('비밀번호를 확인해 주세요.');
+  return { name, salt };
+}
+// Step ①: the account's sessions on other devices. `token` is the raw cookie
+// token of the current session, which stays until step ③.
+export async function deleteOtherSessions(
+  db: SqlDatabase,
+  account: AccountKey,
+  token: string,
+) {
+  await db
+    .prepare(
+      `DELETE FROM sessions WHERE name=? AND token<>? AND ${accountExists}`,
+    )
+    .bind(account.name, await digest(token), account.name, account.salt)
+    .run();
+}
+// Step ③ in one transaction, the account row last. Alert registrations go with
+// their sessions (ON DELETE CASCADE), so the same SQL runs without the 0002
+// tables. Any error, a foreign key one included, rolls the whole batch back
+// and reaches the caller.
+export async function deleteAccountRows(
+  db: SqlBatchDatabase,
+  account: AccountKey,
+): Promise<'deleted' | 'conditionFailed'> {
+  const { name, salt } = account;
+  const results = await db.batch([
+    db
+      .prepare(`DELETE FROM attempts WHERE key IN (?,?) AND ${accountExists}`)
+      .bind('login-name:' + name, 'action:' + name, name, salt),
+    db
+      .prepare(`DELETE FROM sessions WHERE name=? AND ${accountExists}`)
+      .bind(name, name, salt),
+    db
+      .prepare(
+        `DELETE FROM account_profiles WHERE account_id=? AND ${accountExists}`,
+      )
+      .bind(name, name, salt),
+    db.prepare('DELETE FROM accounts WHERE name=? AND salt=?').bind(name, salt),
+  ]);
+  return results[3]!.meta.changes ? 'deleted' : 'conditionFailed';
+}

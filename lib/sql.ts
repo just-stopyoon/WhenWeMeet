@@ -18,7 +18,10 @@ export type SqlListDatabase = { prepare(query: string): SqlListStatement };
 
 // One `batch` call runs its statements as one transaction. Signup sends the
 // account and profile rows in one call; initialize makes two calls (create
-// tables, then delete expired rows), each a transaction of its own.
+// tables, then delete expired rows), each a transaction of its own. Account
+// deletion (issue #36) reads the changes of its last statement.
 export type SqlBatchDatabase = SqlListDatabase & {
-  batch(statements: SqlListStatement[]): Promise<unknown>;
+  batch(
+    statements: SqlListStatement[],
+  ): Promise<{ meta: { changes: number } }[]>;
 };
