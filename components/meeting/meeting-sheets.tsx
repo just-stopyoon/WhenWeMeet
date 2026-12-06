@@ -372,6 +372,7 @@ function SettingsSheet({
   onRemoveMember,
   onCloseRoom,
   onLogout,
+  deleting,
   pushState,
   pushWorking,
   onPushEnable,
@@ -388,6 +389,7 @@ function SettingsSheet({
   | 'onRemoveMember'
   | 'onCloseRoom'
   | 'onLogout'
+  | 'deleting'
   | 'pushState'
   | 'pushWorking'
   | 'onPushEnable'
@@ -454,7 +456,8 @@ function SettingsSheet({
             onPushEnable={onPushEnable}
             onPushDisable={onPushDisable}
           />
-          <button className="menu-row" onClick={onLogout}>
+          {/* Closed from a deletion's submit to its result (C5·G1). */}
+          <button className="menu-row" disabled={deleting} onClick={onLogout}>
             <LogOut />
             로그아웃
           </button>
@@ -519,7 +522,10 @@ export function MeetingSheets({
     >
       <div className="sheet-handle" />
       <button
-        className="sheet-close icon-button"
+        className={
+          'sheet-close icon-button' +
+          (sheet === 'deleteAccount' ? ' keeps-pointer' : '')
+        }
         aria-label="닫기"
         onClick={back}
       >
@@ -564,6 +570,7 @@ export function MeetingSheets({
           onRemoveMember={onRemoveMember}
           onCloseRoom={onCloseRoom}
           onLogout={onLogout}
+          deleting={deleting}
           pushState={pushState}
           pushWorking={pushWorking}
           onPushEnable={onPushEnable}

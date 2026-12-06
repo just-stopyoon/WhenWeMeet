@@ -58,6 +58,8 @@ type Answer = { status: number; json?: unknown; body?: string } | 'abort';
 type Post = { type: string; account?: unknown; pin?: unknown };
 type Api = {
   snapshot: MeetingSnapshot;
+  // When set, GET answers this raw JSON text instead of the snapshot.
+  getBody?: string;
   gets: number;
   posts: Post[];
   answers: Partial<Record<string, Answer>>;
@@ -75,7 +77,10 @@ async function mockApi(page: Page, snapshot: MeetingSnapshot) {
     if (request.method() === 'GET') {
       api.gets++;
       const json = api.snapshot;
+      const body = api.getBody;
       await api.holds.GET;
+      if (body !== undefined)
+        return route.fulfill({ contentType: 'application/json', body });
       return route.fulfill({ json });
     }
     const body = request.postDataJSON() as Post;
@@ -222,6 +227,30 @@ async function expectLoginScreen(page: Page) {
   ).toHaveValue('');
 }
 const toast = (page: Page) => page.locator('output.toast');
+const logoutOf = (dialog: Locator) =>
+  dialog.getByRole('button', { name: '로그아웃', exact: true });
+const rowOf = (dialog: Locator) =>
+  dialog.getByRole('button', { name: '회원 탈퇴', exact: true });
+
+// C4·C5 close the sheet with Escape or a real tap on 닫기: a running save
+// makes the app's buttons ignore the pointer, but not this one.
+const closeWays = ['Escape', '닫기 탭'] as const;
+async function closeDeleteSheet(
+  page: Page,
+  dialog: Locator,
+  way: (typeof closeWays)[number],
+) {
+  if (way === 'Escape') await page.keyboard.press('Escape');
+  else await dialog.getByRole('button', { name: '닫기', exact: true }).tap();
+  await expect(dialog).toHaveAccessibleName('내 계정');
+  await expect(rowOf(dialog)).toBeFocused();
+}
+// Opened again: the PIN typed before is gone and hidden.
+async function expectFreshSheet(page: Page) {
+  const dialog = await openDeleteSheet(page);
+  await expect(pinOf(dialog)).toHaveValue('');
+  await expect(pinOf(dialog)).toHaveAttribute('type', 'password');
+}
 
 // E1: the sheet text for the four count inputs (G9·G10). Ended rooms are
 // left out of the counts like the home list.
@@ -415,26 +444,54 @@ test('C2 저장 중에 제출하면 그 저장이 끝난 뒤 탈퇴 요청을 �
   expect(await unsubscribes(page)).toBe(1);
 });
 
-test('C4 저장을 기다리는 동안 닫으면 탈퇴 요청을 보내지 않는다', async ({
-  page,
-}) => {
-  const api = await mockApi(page, signedIn());
-  const { dialog, release } = await startRunningSave(page, api);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveAccessibleName('내 계정');
-  await expect(
-    dialog.getByRole('button', { name: '회원 탈퇴', exact: true }),
-  ).toBeFocused();
-  release();
-  await expect(page.locator('output.sync-status')).toHaveCount(0);
-  await page.clock.runFor(1000);
-  expect(types(api)).toEqual(['pushSubscribe']);
-  await expect(dialog).toHaveAccessibleName('내 계정');
-  await expect(toast(page)).toHaveCount(0);
-  expect(await unsubscribes(page)).toBe(0);
-});
+for (const way of closeWays)
+  test(`C4 저장을 기다리는 동안 ${way}로 닫으면 탈퇴 요청을 보내지 않고 PIN을 버린다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(page, signedIn());
+    const { dialog, release } = await startRunningSave(page, api);
+    await closeDeleteSheet(page, dialog, way);
+    // Reserved until the save ends: logging out waits too.
+    await expect(logoutOf(dialog)).toBeDisabled();
+    release();
+    await expect(page.locator('output.sync-status')).toHaveCount(0);
+    await page.clock.runFor(1000);
+    expect(types(api)).toEqual(['pushSubscribe']);
+    await expect(dialog).toHaveAccessibleName('내 계정');
+    await expect(toast(page)).toHaveCount(0);
+    await expect(logoutOf(dialog)).toBeEnabled();
+    expect(await unsubscribes(page)).toBe(0);
+    await page.keyboard.press('Escape');
+    await expectFreshSheet(page);
+  });
 
-test('C5 보낸 뒤 닫으면 요청은 그대로 끝나고 오류는 토스트로 보인다', async ({
+for (const way of closeWays)
+  test(`C5 보낸 뒤 ${way}로 닫으면 요청은 그대로 끝나고 오류는 토스트로 보인다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(page, signedIn());
+    await openApp(page);
+    const dialog = await openDeleteSheet(page);
+    await pinOf(dialog).fill(PIN);
+    const release = hold(api, 'deleteAccount');
+    api.answers.deleteAccount = { status: 400, json: { error: wrongPin } };
+    await submitOf(dialog).click();
+    await expect.poll(() => deletions(api).length).toBe(1);
+    await closeDeleteSheet(page, dialog, way);
+    await expect(logoutOf(dialog)).toBeDisabled();
+    release();
+    await expect(toast(page)).toHaveText(wrongPin);
+    await expect(dialog).toHaveAccessibleName('내 계정');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(logoutOf(dialog)).toBeEnabled();
+    expect(types(api)).toEqual(['deleteAccount']);
+    expect(await unsubscribes(page)).toBe(0);
+    await page.keyboard.press('Escape');
+    await expectFreshSheet(page);
+  });
+
+// G11 after C5: the sheet was closed completely before the 200 arrived.
+test('C5→C1 시트를 모두 닫은 뒤 성공해도 로그인 화면 제목으로 포커스가 간다', async ({
   page,
 }) => {
   const api = await mockApi(page, signedIn());
@@ -442,18 +499,34 @@ test('C5 보낸 뒤 닫으면 요청은 그대로 끝나고 오류는 토스트�
   const dialog = await openDeleteSheet(page);
   await pinOf(dialog).fill(PIN);
   const release = hold(api, 'deleteAccount');
-  api.answers.deleteAccount = { status: 400, json: { error: wrongPin } };
+  api.answers.deleteAccount = { status: 200, json: {} };
   await submitOf(dialog).click();
   await expect.poll(() => deletions(api).length).toBe(1);
   await page.keyboard.press('Escape');
-  await expect(dialog).toHaveAccessibleName('내 계정');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: '설정', exact: true }),
+  ).toBeFocused();
   release();
-  await expect(toast(page)).toHaveText(wrongPin);
-  await expect(dialog).toHaveAccessibleName('내 계정');
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  expect(deletions(api)).toHaveLength(1);
-  expect(await unsubscribes(page)).toBe(0);
+  await expectLoginScreen(page);
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  await expect(toast(page)).toHaveText('탈퇴했어요.');
+  expect(await unsubscribes(page)).toBe(1);
 });
+
+// F3 retry (review 7): the same sheet resubmits the kept PIN, now answered
+// 200, with no further check GET.
+async function retrySucceeds(page: Page, api: Api, dialog: Locator) {
+  const gets = api.gets;
+  api.answers.deleteAccount = { status: 200, json: {} };
+  await submitOf(dialog).click();
+  await expectLoginScreen(page);
+  await expect(toast(page)).toHaveText('탈퇴했어요.');
+  expect(deletions(api)).toHaveLength(2);
+  expect(api.gets).toBe(gets);
+  expect(await unsubscribes(page)).toBe(1);
+}
 
 // C6 (F3 400): the sheet keeps the PIN and shows the server's text.
 for (const message of [
@@ -478,6 +551,7 @@ for (const message of [
     expect(api.gets).toBe(1);
     expect(deletions(api)).toHaveLength(1);
     expect(await unsubscribes(page)).toBe(0);
+    await retrySucceeds(page, api, dialog);
   });
 
 test('C7 서버가 계정이 바뀌었다고 거절하면 시트를 닫고 안내한다', async ({
@@ -498,25 +572,45 @@ test('C7 서버가 계정이 바뀌었다고 거절하면 시트를 닫고 안�
   expect(await unsubscribes(page)).toBe(0);
 });
 
-// Review B (C7 before sending): a poll after the sheet opened changes the
-// screen account before the submit, so the request goes out for the account
-// on screen at submit time (spec: the owner is fixed when submitting). The
-// "changed right before sending" branch cannot be built from the screen.
-test('C7 시트를 연 뒤 폴링이 화면 계정을 바꾸면 제출 때의 화면 계정으로 요청한다', async ({
+// §4 as corrected after review (high 1): the owner is the account on screen
+// when the sheet opens. A poll that shows another account closes the sheet
+// and drops the typed PIN and its visibility without any request.
+test('C7 시트를 연 뒤 폴링이 다른 계정을 보이면 입력한 PIN과 보기 상태를 버리고 시트를 닫는다', async ({
   page,
 }) => {
   const api = await mockApi(page, signedIn());
   await openApp(page);
   const dialog = await openDeleteSheet(page);
+  await pinOf(dialog).fill(PIN);
+  await dialog
+    .getByRole('button', { name: '비밀번호 보기', exact: true })
+    .click();
+  await expect(pinOf(dialog)).toHaveAttribute('type', 'text');
   api.snapshot = { user: friend, nickname: friend, rooms: [] };
   await page.clock.runFor(4000);
-  await expect.poll(() => api.gets).toBe(2);
+  await expect(toast(page)).toHaveText(changedText);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    `${friend}님`,
+  );
+  await expectFreshSheet(page);
+  expect(api.posts).toEqual([]);
+  expect(await unsubscribes(page)).toBe(0);
+});
+
+test('C7 시트를 연 뒤 폴링이 익명이면 PIN을 버리고 요청 없이 로그인 화면으로 간다', async ({
+  page,
+}) => {
+  const api = await mockApi(page, signedIn());
+  await openApp(page);
+  const dialog = await openDeleteSheet(page);
   await pinOf(dialog).fill(PIN);
-  api.answers.deleteAccount = { status: 400, json: { error: wrongPin } };
-  await submitOf(dialog).click();
-  await expect(dialog.getByRole('alert')).toHaveText(wrongPin);
-  const [sent] = deletions(api);
-  expect(sent.account === friend).toBe(true);
+  api.snapshot = { user: '', rooms: [] };
+  await page.clock.runFor(4000);
+  await expectLoginScreen(page);
+  await expect(toast(page)).toHaveCount(0);
+  expect(api.posts).toEqual([]);
+  expect(await unsubscribes(page)).toBe(0);
 });
 
 // C8 (F3 409 and a masked 400): one check GET decides.
@@ -542,11 +636,11 @@ for (const [label, answer, message] of [
     await expect(pinOf(dialog)).toBeFocused();
     await keepsPin(dialog);
     expect(api.gets).toBe(2);
-    await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
+    // The list behind the sheet follows the check GET.
     await expect(page.getByText('left 모임')).toHaveCount(0);
     await expect(page.getByText('kept 모임')).toBeVisible();
     expect(await unsubscribes(page)).toBe(0);
+    await retrySucceeds(page, api, dialog);
   });
 
 test('C8 409 뒤 확인 조회가 익명이면 로그인 화면으로 가고 다시 로그인을 안내한다', async ({
@@ -579,7 +673,60 @@ test('C9 응답이 끊기고 확인 조회가 같은 계정이면 시트에 연�
   await keepsPin(dialog);
   expect(api.gets).toBe(2);
   expect(await unsubscribes(page)).toBe(0);
+  await retrySucceeds(page, api, dialog);
 });
+
+// F3 (review 4): a 200 whose body is not the contract's object is an unknown
+// result, so one check GET decides; it never signs out on its own.
+for (const [label, body] of [
+  ['null', 'null'],
+  ['배열', '[]'],
+  ['오류 객체', '{"error":"x"}'],
+] as const)
+  test(`F3 200 본문이 ${label}이면 확인 조회가 같은 계정일 때 시트에 연결 오류를 보이고 알림을 풀지 않는다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(page, signedIn());
+    await openApp(page);
+    const dialog = await openDeleteSheet(page);
+    await pinOf(dialog).fill(PIN);
+    api.answers.deleteAccount = { status: 200, body };
+    await submitOf(dialog).click();
+    await expect(dialog.getByRole('alert')).toHaveText(lost);
+    await keepsPin(dialog);
+    await expect(toast(page)).toHaveCount(0);
+    expect(api.gets).toBe(2);
+    expect(await unsubscribes(page)).toBe(0);
+    await retrySucceeds(page, api, dialog);
+  });
+
+// F3 (review 4): a check GET that is not a snapshot decides nothing: the
+// error stays on the sheet and the account, list and push stay as they were.
+for (const [label, body] of [
+  ['null', 'null'],
+  ['빈 객체', '{}'],
+  ['목록 없는 계정', JSON.stringify({ user })],
+] as const)
+  test(`F3 확인 조회 본문이 ${label}이면 시트에 오류를 보이고 계정·목록·알림을 그대로 둔다`, async ({
+    page,
+  }) => {
+    const api = await mockApi(page, signedIn());
+    await openApp(page);
+    const dialog = await openDeleteSheet(page);
+    await pinOf(dialog).fill(PIN);
+    api.getBody = body;
+    api.answers.deleteAccount = { status: 409, json: { error: conflict } };
+    await submitOf(dialog).click();
+    await expect(dialog.getByRole('alert')).toHaveText(conflict);
+    await keepsPin(dialog);
+    expect(api.gets).toBe(2);
+    // Behind the sheet: the same account and list.
+    await expect(page.getByText('kept 모임')).toBeVisible();
+    await expect(page.locator('main h1')).toContainText(`${user}님`);
+    await expect(toast(page)).toHaveCount(0);
+    expect(await unsubscribes(page)).toBe(0);
+    await retrySucceeds(page, api, dialog);
+  });
 
 test('C9 본문을 읽지 못하고 확인 조회가 익명이면 결과를 확인하지 못했다고 안내한다', async ({
   page,

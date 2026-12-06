@@ -10,9 +10,10 @@ import {
 // Issue #36 E2·E4 (C1·C12) on the real API and D1. It runs in its own
 // Playwright bundle (scripts/test-all.mjs) because the shared-IP sign-in limit
 // (50 per 15 minutes) is almost used up by the main bundle. Sign-in attempts
-// per run of this test: sign-up A, log-in A (second device), sign-up B, wrong
-// PIN, right PIN = 5. PINs are fixed fixture values, compared only as
-// booleans; the shared `accounts` fixture is not used (nothing deletes it).
+// per run: the first test 5 (sign-up A, log-in A on a second device, sign-up
+// B, wrong PIN, right PIN), the second 3 (sign-up X, sign-up Y, PIN). PINs are
+// fixed fixture values, compared only as booleans; the shared `accounts`
+// fixture is not used (nothing deletes it).
 
 const PIN = { a: '6203', aWrong: '8517', b: '7340' } as const;
 const wrongPin = '비밀번호를 확인해 주세요.';
@@ -105,14 +106,45 @@ async function signedInPage(
   return page;
 }
 // The home heading also ends with loginTitle, so the empty ID field decides.
-async function loginScreen(page: Page) {
+async function loginScreen(page: Page, timeout = 15_000) {
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
     loginTitle,
-    { timeout: 15_000 },
+    { timeout },
   );
   const id = page.getByLabel('아이디', { exact: true });
   await expect(id).toBeVisible();
   await expect(id).toHaveValue('');
+}
+
+// E4 (review 8): a page's GETs to the API, and its first anonymous answer.
+const isMeetingGet = (url: string, method: string) =>
+  method === 'GET' && new URL(url).pathname === '/api/meeting';
+function countGets(page: Page) {
+  const seen = { gets: 0 };
+  page.on('request', (request) => {
+    if (isMeetingGet(request.url(), request.method())) seen.gets++;
+  });
+  return seen;
+}
+const firstAnonymousGet = (page: Page) =>
+  page.waitForResponse(
+    async (response) =>
+      isMeetingGet(response.url(), response.request().method()) &&
+      ((await response.json()) as { user?: unknown }).user === '',
+    { timeout: 15_000 },
+  );
+// That answer alone moves the page: the login screen shows before the next
+// 4-second poll, and no other GET went out after it.
+async function switchesOn(
+  page: Page,
+  first: Promise<unknown>,
+  seen: { gets: number },
+) {
+  await first;
+  const at = seen.gets;
+  await loginScreen(page, 3_000);
+  expect(seen.gets).toBe(at);
+  return at;
 }
 
 test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기·다른 기기·배경 탭과 남은 친구 화면에 반영된다', async ({
@@ -162,7 +194,9 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
         get: () => 'hidden',
       }),
     );
+    const backgroundGets = countGets(background);
     const other = await signedInPage(deviceA2, aOther, aNick);
+    const otherGets = countGets(other);
     const friend = await signedInPage(deviceB, b, bNick);
     await friend.getByRole('heading', { name: meeting.title }).click();
     await expect(friend.getByText('2명 입장 · 총 3명')).toBeVisible();
@@ -189,6 +223,7 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
     expect(((await still.json()) as { user: string }).user).toBe(a.name);
 
     // C1: the right PIN signs this device out with the success toast.
+    const otherFirst = firstAnonymousGet(other);
     await pin.fill(PIN.a);
     await submit.click();
     await loginScreen(page);
@@ -196,8 +231,8 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
     await expect(page.locator('output.toast')).toHaveText('탈퇴했어요.');
     expect(await unsubscribes(page)).toBe(1);
 
-    // C12: the other device on its next poll; no success toast there.
-    await loginScreen(other);
+    // C12: the other device on its first anonymous poll; no success toast.
+    await switchesOn(other, otherFirst, otherGets);
     await expect(other.locator('output.toast')).toHaveCount(0);
     // The friend's room keeps going without the deleted member.
     await expect(friend.getByText('1명 입장 · 총 3명')).toBeVisible({
@@ -215,6 +250,8 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
     await expect(background.getByRole('heading', { level: 1 })).toContainText(
       `${aNick}님`,
     );
+    expect(backgroundGets.gets).toBe(0);
+    const backgroundFirst = firstAnonymousGet(background);
     await background.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', {
         configurable: true,
@@ -222,9 +259,89 @@ test('E2·E4 틀린 PIN은 그대로 두고, 맞는 PIN의 탈퇴는 이 기기�
       });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    await loginScreen(background);
+    expect(await switchesOn(background, backgroundFirst, backgroundGets)).toBe(
+      1,
+    );
   } finally {
     await Promise.all([deviceA, deviceA2, deviceB].map((c) => c.close()));
     await Promise.all([a, aOther, b].map((x) => x.request.dispose()));
+  }
+});
+
+// C5·G1 (review high 3): from submit to the answer, logging out is closed.
+// A logout queued behind the deletion would carry whatever cookie the browser
+// holds by then, here a second account's session signed in meanwhile.
+test('탈퇴 응답을 기다리는 동안 로그아웃은 막히고 그 사이 같은 브라우저에 로그인한 계정의 세션은 남는다', async ({
+  browser,
+  playwright,
+  baseURL,
+}) => {
+  test.setTimeout(60_000);
+  if (!baseURL) throw new Error('Test baseURL is required.');
+  const xNick = accountName('nx');
+  const x = await enter(playwright.request, baseURL, {
+    type: 'signup',
+    name: accountName('ex'),
+    nickname: xNick,
+    pin: PIN.a,
+  });
+  const { viewport, isMobile, hasTouch } = test.info().project.use;
+  const device = await browser.newContext({
+    baseURL,
+    viewport,
+    isMobile,
+    hasTouch,
+  });
+  try {
+    await device.addInitScript(installDevice);
+    const page = await signedInPage(device, x, xNick);
+    const posts: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST')
+        posts.push((request.postDataJSON() as { type: string }).type);
+    });
+    // The deletion reaches the server at once; only its answer waits.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/api/meeting', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      await held;
+      return route.fulfill({ response });
+    });
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog
+      .getByRole('button', { name: '회원 탈퇴', exact: true })
+      .click();
+    await dialog.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(PIN.a);
+    await dialog.getByRole('button', { name: '탈퇴하기', exact: true }).click();
+    await expect.poll(() => posts).toEqual(['deleteAccount']);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveAccessibleName('내 계정');
+    await expect(
+      dialog.getByRole('button', { name: '로그아웃', exact: true }),
+    ).toBeDisabled();
+    // Another account signs in on this browser before the answer arrives.
+    const yName = accountName('ey');
+    const signup = await device.request.post('/api/meeting', {
+      data: {
+        type: 'signup',
+        name: yName,
+        nickname: accountName('ny'),
+        pin: PIN.b,
+      },
+      headers: { Origin: new URL(baseURL).origin },
+    });
+    expect(signup.status()).toBe(200);
+    release();
+    await loginScreen(page);
+    await expect(page.locator('output.toast')).toHaveText('탈퇴했어요.');
+    expect(posts).toEqual(['deleteAccount']);
+    const now = await device.request.get('/api/meeting');
+    expect(((await now.json()) as { user: string }).user).toBe(yName);
+  } finally {
+    await device.close();
+    await x.request.dispose();
   }
 });

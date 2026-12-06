@@ -1505,6 +1505,11 @@ dialog.sheet::backdrop {
   pointer-events: none;
   opacity: 0.65;
 }
+/* The 회원 탈퇴 sheet still closes by touch while a save runs (C4·C5). */
+.is-saving .sheet-close.keeps-pointer {
+  pointer-events: auto;
+  opacity: 1;
+}
 .sync-status {
   position: fixed;
   top: 8px;

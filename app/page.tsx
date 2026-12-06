@@ -82,6 +82,9 @@ export default function Home() {
     [deleting, setDeleting] = useState(false);
   // A second submit while the first deletion runs is ignored (C3).
   const deletingRef = useRef(false);
+  // §4 (corrected after review): the account on screen when the 회원 탈퇴
+  // sheet opened; the sheet only ever deletes this account.
+  const [deleteOwner, setDeleteOwner] = useState('');
   const [name, setName] = useState(''),
     [start, setStart] = useState(today),
     [end, setEnd] = useState(addDays(today, 13)),
@@ -179,6 +182,9 @@ export default function Home() {
           resetLoginForm();
         }
         changeView('login');
+        // The sheet goes with what was typed in it (a PIN included).
+        setInput('');
+        setSheetPinVisible(false);
         changeSheet(null);
       }
     },
@@ -240,6 +246,7 @@ export default function Home() {
   }
   function setSheet(v: Sheet, trigger?: HTMLButtonElement) {
     if (v && !sheet) sheetOrigin.current = { trigger, context: sheetContext };
+    if (v === 'deleteAccount') setDeleteOwner(user);
     setInput('');
     setSheetPinVisible(false);
     setError('');
@@ -311,6 +318,16 @@ export default function Home() {
     if (!heading || document.activeElement !== heading)
       appRef.current?.focus({ preventScroll: true });
   }, [sheet, sheetContext]);
+  // G11: a deletion that ends the session lands on the login heading, also
+  // when its sheet was closed before the answer (no sheet close to follow).
+  const headingAfterDeletion = useRef(false);
+  useLayoutEffect(() => {
+    if (view !== 'login' || !headingAfterDeletion.current) return;
+    headingAfterDeletion.current = false;
+    appRef.current
+      ?.querySelector<HTMLElement>('main h1')
+      ?.focus({ preventScroll: true });
+  }, [view]);
   const room = rooms.find((r) => r.id === active),
     host = room?.host === user;
   const showScheduleResults =
@@ -358,6 +375,15 @@ export default function Home() {
     push.state !== 'preparing'
   )
     changeSheet(null);
+  // Another account (or none) on screen: the 회원 탈퇴 sheet drops its PIN
+  // and visibility and closes without a request.
+  if (sheet === 'deleteAccount' && user !== deleteOwner) {
+    setInput('');
+    setSheetPinVisible(false);
+    setError('');
+    changeSheet(null);
+    if (user) setToast('로그인한 계정이 바뀌었어요. 다시 확인해 주세요.');
+  }
   function setRegionVotes(choices: string[]) {
     if (room)
       setRegionDraft({ context: regionVoteContext(room, user), choices });
@@ -571,7 +597,7 @@ export default function Home() {
     let result;
     try {
       result = await deleteAccount(
-        { type: 'deleteAccount', account: user, pin: input },
+        { type: 'deleteAccount', account: deleteOwner, pin: input },
         stillOpen,
         push.logout,
       );
@@ -579,9 +605,9 @@ export default function Home() {
       deletingRef.current = false;
       setDeleting(false);
     }
-    if (result === 'skipped') return;
-    // C11: the screen already belongs to another account; only the PIN goes.
-    if (result === 'other') return setInput('');
+    // C11: another account is on screen, so the check above has already
+    // dropped this sheet and its PIN; whatever is open now is left alone.
+    if (result === 'skipped' || result === 'other') return;
     if (result === 'changed') {
       setSheet(null);
       setToast('로그인한 계정이 바뀌었어요. 다시 확인해 주세요.');
@@ -595,6 +621,7 @@ export default function Home() {
     }
     signedIn.current = false;
     resetLoginForm();
+    headingAfterDeletion.current = true;
     setView('login');
     setSheet(null);
     setToast(

@@ -39,7 +39,8 @@ export async function meetingApi(
 }
 
 // A POST whose status the caller judges itself (account deletion, issue #36
-// F3). null: no answer arrived or its body was not JSON.
+// F3). null: no answer arrived, its body was not JSON, or a 200 body was not
+// the contract's object (so whether it took effect is unknown).
 export async function postMeeting(
   payload: MeetingRequest,
 ): Promise<{ status: number; error?: string } | null> {
@@ -49,10 +50,15 @@ export async function postMeeting(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = (await response.json()) as Partial<MeetingError> | null;
+    const data: unknown = await response.json();
+    const body =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? (data as Partial<MeetingError>)
+        : null;
+    if (response.status === 200 && (!body || 'error' in body)) return null;
     return {
       status: response.status,
-      error: typeof data?.error === 'string' ? data.error : undefined,
+      error: typeof body?.error === 'string' ? body.error : undefined,
     };
   } catch {
     return null;

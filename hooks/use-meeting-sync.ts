@@ -74,6 +74,17 @@ const sheetErrors = new Set([
 ]);
 const connectionLost = '연결하지 못했어요. 다시 시도해 주세요.';
 
+// A GET answer the screen can use: anything else decides nothing.
+function isSnapshot(value: unknown): value is MeetingSnapshot {
+  const snapshot = value as Partial<MeetingSnapshot> | null;
+  return (
+    !!snapshot &&
+    typeof snapshot.user === 'string' &&
+    Array.isArray(snapshot.rooms) &&
+    (snapshot.nickname === undefined || typeof snapshot.nickname === 'string')
+  );
+}
+
 export function useMeetingSync({
   today,
   onInitialLoad,
@@ -102,6 +113,9 @@ export function useMeetingSync({
   // Bumped on every sign-in and sign-out (push registrations belong to one).
   const [session, setSession] = useState(0);
   const loggingOut = useRef(false);
+  // From a deletion's submit to its result: logging out is refused, since a
+  // logout queued behind it would carry whatever cookie the browser then has.
+  const deletingAccount = useRef(false);
   // The kept 모임 링크, refilled from the first URL on every initial response
   // so a failed attempt keeps it for the retry; emptied once used.
   const keptEntry = useRef<string | null>(null);
@@ -190,13 +204,7 @@ export function useMeetingSync({
       void meetingApi(undefined, { signal: request.controller.signal })
         .then((snapshot) => {
           if (!isCurrent()) return;
-          if (
-            !snapshot ||
-            typeof snapshot.user !== 'string' ||
-            !Array.isArray(snapshot.rooms) ||
-            (snapshot.nickname !== undefined &&
-              typeof snapshot.nickname !== 'string')
-          )
+          if (!isSnapshot(snapshot))
             throw new Error('Invalid initial snapshot');
           finish();
           replaceSession(snapshot);
@@ -308,7 +316,7 @@ export function useMeetingSync({
   // logout is the push seam: it starts removing this device's registration
   // and sends the logout at once. false: already running, or it failed.
   async function signOut(logout: Logout) {
-    if (loggingOut.current) return false;
+    if (loggingOut.current || deletingAccount.current) return false;
     loggingOut.current = true;
     try {
       // A save already running finishes first; logout is sent exactly once.
@@ -331,10 +339,22 @@ export function useMeetingSync({
     wanted: () => boolean,
     logout: Logout,
   ): Promise<DeleteAccountResult> {
-    while (pending.current)
-      await new Promise<void>((resume) => saveWaiters.current.push(resume));
-    if (!wanted()) return 'skipped';
-    if (request.account !== userRef.current) return 'changed';
+    deletingAccount.current = true;
+    try {
+      while (pending.current)
+        await new Promise<void>((resume) => saveWaiters.current.push(resume));
+      if (!wanted()) return 'skipped';
+      if (request.account !== userRef.current) return 'changed';
+      return await sendDeletion(request, logout);
+    } finally {
+      deletingAccount.current = false;
+    }
+  }
+
+  async function sendDeletion(
+    request: DeleteAccountRequest,
+    logout: Logout,
+  ): Promise<DeleteAccountResult> {
     pending.current = true;
     generation.current++;
     setBusy(true);
@@ -344,8 +364,8 @@ export function useMeetingSync({
       const status = answer?.status;
       const error = answer?.error;
       if (status === 200) {
-        // C11 guard: unreachable while `pending` holds polls and sign-ins
-        // out, kept so a late answer never signs out another account.
+        // C11: a sign-in that held the save before this deletion shows its
+        // account after the deletion was sent; that account keeps its session.
         if (userRef.current !== request.account) return 'other';
         await logout(() => Promise.resolve());
         setSession((value) => value + 1);
@@ -360,12 +380,14 @@ export function useMeetingSync({
       if (status === 400 && error && sheetErrors.has(error)) return { error };
       // 409, a masked 400 or an unknown result: one read decides.
       const known = (status === 400 || status === 409) && error;
-      let snapshot: MeetingSnapshot;
+      let snapshot: unknown;
       try {
         snapshot = await meetingApi();
       } catch {
-        return { error: known || connectionLost };
+        snapshot = undefined;
       }
+      // An unusable answer keeps the account, list and push as they are.
+      if (!isSnapshot(snapshot)) return { error: known || connectionLost };
       if (snapshot.user === request.account) {
         replaceSession(snapshot);
         return { error: known || connectionLost };

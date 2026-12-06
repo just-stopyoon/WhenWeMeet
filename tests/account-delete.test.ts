@@ -1201,3 +1201,95 @@ void test(
     assert.equal(app.seen.sync!.user, 'me', '화면 계정 그대로');
   },
 );
+
+// A promise the test resolves itself.
+function gate() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+}
+
+void test(
+  'T7 C11: 탈퇴가 줄 선 사이 다른 계정 로그인이 끝나면 200이 와도 그 계정의 세션과 알림을 그대로 둔다',
+  limit,
+  async (t) => {
+    const app = await mountSync(t);
+    const login = gate();
+    const answer = gate();
+    meetingApiExports.meetingApi = async (payload?: { type: string }) => {
+      if (payload?.type !== 'login')
+        return { user: 'me', nickname: 'me', rooms: [] };
+      await login.opened;
+      return { user: 'other', nickname: 'other', rooms: [] };
+    };
+    meetingApiExports.postMeeting = async (payload: unknown) => {
+      app.sent.push(payload);
+      await answer.opened;
+      return { status: 200 };
+    };
+    // The login holds the save; the deletion for "me" waits behind it.
+    const signing = app.seen.sync!.signIn({
+      type: 'login',
+      name: 'other',
+      pin: 'pin',
+    });
+    const deleting = app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'me', pin: 'pin' },
+      () => true,
+      app.logout,
+    );
+    login.open();
+    await signing;
+    await until('other 로그인 반영', () => app.seen.sync!.user === 'other');
+    assert.equal(app.sent.length, 1, '탈퇴 요청 1(로그인 뒤 전송)');
+    answer.open();
+    assert.equal(await deleting, 'other', '결과');
+    assert.equal(app.logouts(), 0, '알림 해제 seam 0');
+    assert.equal(app.seen.sync!.user, 'other', '화면 계정 other 유지');
+    assert.equal(app.seen.sync!.session, 1, '세션 세대는 로그인 한 번만');
+  },
+);
+
+void test(
+  'T7 로그아웃은 탈퇴 예약부터 결과까지 막혀 로그아웃 요청과 알림 해제를 하지 않는다',
+  limit,
+  async (t) => {
+    const app = await mountSync(t);
+    const save = gate();
+    const answer = gate();
+    const requested: string[] = [];
+    meetingApiExports.meetingApi = async (payload?: { type: string }) => {
+      if (!payload) return { user: 'me', nickname: 'me', rooms: [] };
+      requested.push(payload.type);
+      if (payload.type === 'join') await save.opened;
+      return {};
+    };
+    meetingApiExports.postMeeting = async (payload: unknown) => {
+      app.sent.push(payload);
+      await answer.opened;
+      return { status: 200 };
+    };
+    const saving = app.seen.sync!.send({ type: 'join', code: 'CODE' });
+    const deleting = app.seen.sync!.deleteAccount(
+      { type: 'deleteAccount', account: 'me', pin: 'pin' },
+      () => true,
+      app.logout,
+    );
+    // Reserved: waiting for the running save. An allowed logout would call
+    // the push seam at once, before its own request waits for the save.
+    const reserved = app.seen.sync!.signOut(app.logout);
+    assert.equal(app.logouts(), 0, '예약 중 알림 해제 seam 0');
+    assert.equal(await reserved, false, '예약 중');
+    save.open();
+    await saving;
+    await until('탈퇴 전송', () => app.sent.length === 1);
+    // Sent: waiting for the answer.
+    const sent = app.seen.sync!.signOut(app.logout);
+    assert.equal(app.logouts(), 0, '전송 뒤 알림 해제 seam 0');
+    assert.equal(await sent, false, '전송 뒤');
+    answer.open();
+    assert.equal(await deleting, 'deleted', '결과');
+    assert.deepEqual(requested, ['join'], '로그아웃 요청 0');
+    assert.equal(app.logouts(), 1, '탈퇴 성공의 알림 해제 seam 1');
+  },
+);
