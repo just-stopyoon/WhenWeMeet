@@ -1003,3 +1003,65 @@ void test(
     }
   },
 );
+
+void test(
+  'I14 같은 세션의 탈퇴 두 번이 ②에서 엇갈리면 둘 다 성공하고 계정은 한 번, 모임은 한 번씩만 정리된다',
+  limit,
+  async (t) => {
+    fixClock(t);
+    // Two tabs of one browser: both requests carry the same valid session, so
+    // both pass step ①. The second runs between the first one's read and
+    // UPDATE of r2. (Two devices: I5.)
+    const { sqlite, db } = sqliteDatabase();
+    const token = await join(db, 'a');
+    const bToken = await join(db, 'b');
+    await addRoom(db, 'r1', ['b', 'a']);
+    await addRoom(db, 'r2', ['b', 'a']);
+    const firstKey = await confirm(db, token);
+    const secondKey = await confirm(db, token);
+    const versions = () =>
+      ['r1', 'r2'].map((id) => stored(sqlite, id)!.version);
+    const versionsBefore = versions();
+    const deletions: string[] = [];
+    const tally = (deps: AccountDeleteDeps): AccountDeleteDeps => ({
+      ...deps,
+      deleteAccountRows: async (account) => {
+        const result = await deps.deleteAccountRows(account);
+        deletions.push(result);
+        return result;
+      },
+    });
+    let secondResult = '';
+    const second = counted(tally(accountDeleteDeps(db, deliveryOff)));
+    const firstCounted = counted(tally(accountDeleteDeps(db, deliveryOff)));
+    const first = hookRoom(firstCounted.deps, 'r2', 'update', async (call) => {
+      if (call === 1)
+        secondResult = await deleteAccount(second.deps, secondKey, token);
+    });
+    const firstResult = await deleteAccount(first.deps, firstKey, token);
+    assert.equal(first.calls.update >= 1, true, '끼움 자리에 닿음');
+    assert.equal(second.calls.roomIds, 1, '둘째 요청도 ①을 지나 ②에 들어감');
+    assert.deepEqual(
+      [firstResult, secondResult].sort(),
+      ['conditionFailed', 'deleted'],
+      '둘 다 200',
+    );
+    // Step ③ runs once and deletes; the other request ends at step ② when its
+    // generation-conditioned room write finds the account gone (G7b).
+    assert.deepEqual(deletions, ['deleted'], '③ 삭제 성공 정확히 1회');
+    assert.deepEqual(
+      [firstResult, firstCounted.calls.deleteAccountRows],
+      ['conditionFailed', 0],
+      '먼저 시작한 요청은 ②에서 conditionFailed로 끝남(③ 호출 0)',
+    );
+    assert.equal(accountRows(sqlite, 'a'), 0, '계정 행 0');
+    assert.deepEqual(
+      versions().map((version, i) => version - versionsBefore[i]!),
+      [1, 1],
+      '모임 version 증가 각 1회',
+    );
+    for (const id of ['r1', 'r2'])
+      assert.deepEqual(stored(sqlite, id)!.room.members, ['b'], `${id} 구성원`);
+    assert.equal(await sessionUser(db, bToken), 'b', 'b 세션');
+  },
+);
