@@ -359,6 +359,7 @@ function SettingsSheet({
             <LogOut />
             로그아웃
           </button>
+          <button className="menu-row danger">회원 탈퇴</button>
         </>
       )}
     </>
