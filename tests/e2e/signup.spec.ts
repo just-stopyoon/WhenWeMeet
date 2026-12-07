@@ -59,7 +59,7 @@ test('회원가입 뒤 로그아웃하면 로그인 탭과 빈 입력으로 돌�
 }) => {
   const id = `reset${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const nickname = '초기화 확인';
-  const pin = String(1000 + Math.floor(Math.random() * 9000));
+  const pin = '6172';
   const idField = page.getByLabel('아이디', { exact: true });
   const pinField = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
   const nickField = page.getByPlaceholder('친구들이 알아볼 수 있는 이름');

@@ -33,10 +33,12 @@ jobs:
         with:
           name: test-failure-${{ github.run_id }}
           # test:all keeps each Playwright bundle in test-artifacts/main/ and
-          # test-artifacts/account-delete/; the rest covers an interrupted bundle.
+          # test-artifacts/account-delete/; test-results/ covers an interrupted
+          # bundle. HTML reports stay out: a passing bundle's report would be
+          # uploaded too. Traces open with `npx playwright show-trace`.
           path: |
             test-artifacts/
             test-results/
-            playwright-report/
+            !test-artifacts/*/playwright-report/
           retention-days: 7
           if-no-files-found: ignore

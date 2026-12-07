@@ -64,7 +64,7 @@ test.describe('Web Push 발송 연결', () => {
           type: 'signup',
           name,
           nickname: name,
-          pin: String(1000 + Math.floor(Math.random() * 9000)),
+          pin: '9163',
         } satisfies MeetingRequest,
       });
       expect(response.status()).toBe(200);
