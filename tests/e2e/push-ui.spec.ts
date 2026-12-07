@@ -186,7 +186,7 @@ async function pushAccount(
     extraHTTPHeaders: { Origin: origin },
   });
   const name = `t5${randomUUID().replaceAll('-', '').slice(0, 14)}`;
-  const pin = String(1000 + Math.floor(Math.random() * 9000));
+  const pin = '8254';
   const response = await request.post('/api/meeting', {
     data: {
       type: 'signup',

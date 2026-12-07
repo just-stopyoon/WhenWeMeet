@@ -56,7 +56,8 @@ export const test = base.extend<object, { accounts: Accounts }>({
       try {
         for (let index = 0; index < 3; index++) {
           const name = `qa${randomUUID().replaceAll('-', '').slice(0, 12)}${index}`;
-          const pin = String(1000 + Math.floor(Math.random() * 9000));
+          // Fixed (#38): reports and traces then show only this source value.
+          const pin = '3846';
           const request = await playwright.request.newContext({
             baseURL,
             extraHTTPHeaders: { Origin: endpoint.origin },
