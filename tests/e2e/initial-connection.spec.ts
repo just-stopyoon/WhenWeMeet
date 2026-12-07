@@ -65,9 +65,7 @@ for (const mode of ['session', 'login', 'signup'] as const) {
       if (mode !== 'session') {
         await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
         if (mode === 'signup') {
-          await page
-            .getByRole('button', { name: '처음이에요 · 회원가입' })
-            .click();
+          await page.getByRole('tab', { name: '회원가입' }).click();
           await page
             .getByPlaceholder('친구들이 알아볼 수 있는 이름')
             .fill('초대받은 친구');

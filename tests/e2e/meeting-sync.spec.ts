@@ -431,13 +431,11 @@ async function expectFirstLoginScreen(page: Page) {
     )
     .toEqual([true]);
   await expect(page.locator('main .error')).toHaveCount(0);
-  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByRole('tab', { name: '회원가입' }).click();
   await expect(
     page.getByPlaceholder('친구들이 알아볼 수 있는 이름'),
   ).toHaveValue('');
-  await page
-    .getByRole('button', { name: '이미 계정이 있어요 · 로그인' })
-    .click();
+  await page.getByRole('tab', { name: '로그인' }).click();
 }
 
 test('세션이 끊긴 폴링은 가입 탭·입력·참가 코드·오류를 비운 로그인 화면으로 한 번 되돌린다', async ({
@@ -471,7 +469,7 @@ test('세션이 끊긴 폴링은 가입 탭·입력·참가 코드·오류를 �
       });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByRole('tab', { name: '회원가입' }).click();
   await page.getByLabel('아이디', { exact: true }).fill(resetUser);
   await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill(resetNick);
   await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill(resetPin);
@@ -709,9 +707,7 @@ test('비밀번호를 보인 채 실패한 로그인·가입·통신은 탭·값
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expectKept(false, '로그인 실패');
 
-  await page
-    .getByRole('button', { name: '처음이에요 · 회원가입', exact: true })
-    .click();
+  await page.getByRole('tab', { name: '회원가입', exact: true }).click();
   await nick.fill(resetNick);
   await pin.fill(displayPin);
   await toggle.click();
@@ -721,9 +717,7 @@ test('비밀번호를 보인 채 실패한 로그인·가입·통신은 탭·값
   await expect.poll(() => posts.length).toBe(3);
   await expectKept(true, null);
 
-  await page
-    .getByRole('button', { name: '이미 계정이 있어요 · 로그인', exact: true })
-    .click();
+  await page.getByRole('tab', { name: '로그인', exact: true }).click();
   await pin.fill(displayPin);
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -769,7 +763,7 @@ for (const [shape, malformed] of [
     // The first GET answers signed out; later polls answer with the user.
     await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
     answer = signedIn;
-    await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+    await page.getByRole('tab', { name: '회원가입' }).click();
     await page.getByLabel('아이디', { exact: true }).fill(resetUser);
     await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill(resetNick);
     await page

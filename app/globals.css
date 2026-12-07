@@ -1573,9 +1573,95 @@ textarea::placeholder {
   height: 34px;
   border-radius: 9px;
 }
-.auth-switch {
-  margin-top: 16px;
+/* 로그인·회원가입 탭(#39 1-A): the white pill slides under the chosen tab. */
+.auth-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 48px;
+  padding: 4px;
+  margin-bottom: 28px;
+  background: #f2f4f6;
+  border-radius: 13px;
+}
+.auth-tab-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 1px 3px #0000000f;
+  transition: transform 0.2s ease;
+}
+.auth-tabs.is-signup .auth-tab-pill {
+  transform: translateX(100%);
+}
+.auth-tabs [role='tab'] {
+  position: relative;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #8b95a1;
+}
+.auth-tabs [role='tab'][aria-selected='true'] {
+  font-weight: 700;
+  color: var(--text);
+}
+.auth-nick {
+  animation: auth-field-open 0.2s ease-out;
+}
+@keyframes auth-field-open {
+  from {
+    max-height: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    opacity: 0;
+    overflow: hidden;
+  }
+  to {
+    max-height: 160px;
+    opacity: 1;
+    overflow: hidden;
+  }
+}
+/* 만든 뒤 바꿀 수 없는 칸의 안내(#39 2-B). */
+.locked-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #df4242;
+}
+/* 모임 만들기 확인 시트의 요약(#39 2-C). */
+.create-summary {
+  margin: 18px 0 20px;
+  padding: 4px 18px;
+  background: #f2f4f6;
+  border-radius: 13px;
+}
+.create-summary div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
   padding: 12px 0;
+}
+.create-summary dt {
+  flex: none;
+  font-size: 14px;
+  color: var(--sub);
+}
+.create-summary dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  text-align: right;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .field small {
   display: block;

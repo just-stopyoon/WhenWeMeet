@@ -23,6 +23,7 @@ import {
 } from '../lib/meeting-view';
 import {
   addRegionError,
+  createRoomError,
   isEnded,
   linkUrlError,
   regionVoteError,
@@ -420,15 +421,22 @@ export default function Home() {
       setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
     }
   }
+  const createDraft = { title: name.trim(), start, end, size, mode };
+  // Q8: the server's own check first; only a valid draft opens the 확인 sheet.
+  function confirmCreate() {
+    const invalid = createRoomError(createDraft, today);
+    if (invalid) return setError(invalid);
+    setSheet(
+      'createConfirm',
+      appRef.current?.querySelector<HTMLButtonElement>(
+        '.bottom-action button',
+      ) ?? undefined,
+    );
+  }
   async function create() {
-    const data = await send({
-      type: 'create',
-      title: name.trim(),
-      start,
-      end,
-      size,
-      mode,
-    });
+    // Q7: the sheet closes first; a failure shows under the form.
+    setSheet(null);
+    const data = await send({ type: 'create', ...createDraft });
     if (data) {
       openRoom(data.room);
       setPushPromptRoom(data.room.id);
@@ -757,7 +765,7 @@ export default function Home() {
             onEndChange={setEnd}
             onSizeChange={setSize}
             onModeChange={setMode}
-            onSubmit={create}
+            onSubmit={confirmCreate}
           />
         )}
         {view === 'join' && (
@@ -897,6 +905,8 @@ export default function Home() {
           onPinVisibleChange={setSheetPinVisible}
           deleting={deleting}
           onDeleteAccount={submitDeleteAccount}
+          createDraft={createDraft}
+          onCreateConfirm={create}
         />
       </div>
     </>

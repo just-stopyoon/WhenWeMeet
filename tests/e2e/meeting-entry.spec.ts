@@ -83,6 +83,7 @@ test('생성 화면을 나갔다 돌아와도 작성값을 유지하고 그 값�
     await page
       .getByRole('button', { name: '모임 만들기', exact: true })
       .click();
+    await page.getByRole('button', { name: '이대로 만들기' }).click();
     const response = await created;
     expect(response.request().postDataJSON()).toEqual(payload);
     expect(response.status()).toBe(200);

@@ -1,5 +1,6 @@
 import { Eye, EyeOff } from 'lucide-react';
 import Image from 'next/image';
+import type { KeyboardEvent } from 'react';
 import { CTA, Heading } from './ui';
 
 type LoginViewProps = {
@@ -33,9 +34,44 @@ export function LoginView({
   onPinVisibleChange,
   onSubmit,
 }: LoginViewProps) {
+  // Two tabs: either arrow key moves to the other one and selects it (Q1).
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    onModeChange();
+    const other = event.currentTarget.parentElement?.querySelector<HTMLElement>(
+      `#${signup ? 'login' : 'signup'}-tab`,
+    );
+    other?.focus();
+  };
+  const tab = (forSignup: boolean) => (
+    <button
+      type="button"
+      role="tab"
+      id={forSignup ? 'signup-tab' : 'login-tab'}
+      aria-selected={signup === forSignup}
+      aria-controls="account-form"
+      tabIndex={signup === forSignup ? 0 : -1}
+      disabled={busy}
+      onClick={() => {
+        if (signup !== forSignup) onModeChange();
+      }}
+      onKeyDown={onTabKey}
+    >
+      {forSignup ? '회원가입' : '로그인'}
+    </button>
+  );
   return (
     <>
       <main>
+        <div
+          className={'auth-tabs' + (signup ? ' is-signup' : '')}
+          role="tablist"
+        >
+          <span className="auth-tab-pill" aria-hidden />
+          {tab(false)}
+          {tab(true)}
+        </div>
         <Image
           unoptimized
           className="login-logo"
@@ -58,6 +94,8 @@ export function LoginView({
         />
         <form
           id="account-form"
+          role="tabpanel"
+          aria-labelledby={signup ? 'signup-tab' : 'login-tab'}
           onSubmit={(event) => {
             event.preventDefault();
             if (!busy) onSubmit();
@@ -77,7 +115,7 @@ export function LoginView({
             />
           </label>
           {signup && (
-            <label className="field">
+            <label className="field auth-nick">
               닉네임
               <input
                 autoComplete="off"
@@ -134,13 +172,6 @@ export function LoginView({
             {error}
           </p>
         )}
-        <button
-          className="text-button auth-switch"
-          disabled={busy}
-          onClick={onModeChange}
-        >
-          {signup ? '이미 계정이 있어요 · 로그인' : '처음이에요 · 회원가입'}
-        </button>
       </main>
       <CTA
         disabled={

@@ -48,6 +48,9 @@ type MeetingSheetsProps = {
   onPinVisibleChange: (visible: boolean) => void;
   deleting: boolean;
   onDeleteAccount: () => void;
+  // The 모임 만들기 확인 sheet (#39 2-C): what will be sent, and the send.
+  createDraft: Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode'>;
+  onCreateConfirm: () => void;
 };
 
 export const pushUnsupportedText =
@@ -93,6 +96,46 @@ function PushRow({
       </button>
     );
   return null;
+}
+
+// Before 모임 만들기 sends: the fields that cannot change afterwards (#39 2-C).
+function CreateConfirmSheet({
+  createDraft: { title, start, end, size, mode },
+  onCreateConfirm,
+  onOpenSheet,
+}: Pick<
+  MeetingSheetsProps,
+  'createDraft' | 'onCreateConfirm' | 'onOpenSheet'
+>) {
+  const rows = [
+    ['모임 이름', title],
+    ['인원', `나를 포함해 ${size}명`],
+    ['기간', `${labelDate(start)} – ${labelDate(end)}`],
+    [
+      '날짜 기준',
+      mode === 'all' ? '모두 가능한 날' : '가장 많이 모일 수 있는 날',
+    ],
+  ];
+  return (
+    <>
+      <h2 id="sheet-title">이대로 모임을 만들까요?</h2>
+      <p>만든 뒤에는 아래 항목을 바꿀 수 없어요.</p>
+      <dl className="create-summary">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <button className="primary" onClick={onCreateConfirm}>
+        이대로 만들기
+      </button>
+      <button className="secondary full" onClick={() => onOpenSheet(null)}>
+        다시 볼게요
+      </button>
+    </>
+  );
 }
 
 // Shown once right after creating or joining a room (off or unsupported).
@@ -506,6 +549,8 @@ export function MeetingSheets({
   onPinVisibleChange,
   deleting,
   onDeleteAccount,
+  createDraft,
+  onCreateConfirm,
 }: MeetingSheetsProps) {
   if (!sheet) return null;
   // The 회원 탈퇴 sheet goes back to "내 계정"; every other sheet closes.
@@ -588,6 +633,13 @@ export function MeetingSheets({
           onInputChange={onInputChange}
           onPinVisibleChange={onPinVisibleChange}
           onDeleteAccount={onDeleteAccount}
+        />
+      )}
+      {sheet === 'createConfirm' && (
+        <CreateConfirmSheet
+          createDraft={createDraft}
+          onCreateConfirm={onCreateConfirm}
+          onOpenSheet={onOpenSheet}
         />
       )}
       {sheet === 'push' && (
