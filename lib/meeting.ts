@@ -47,7 +47,8 @@ export type Room = {
     url: string;
     name: string;
     category: 'food' | 'cafe';
-    author: string;
+    // Missing after the author deleted the account (issue #36): host-only delete.
+    author?: string;
   }[];
   emails: Record<string, string>;
   demo?: boolean;

@@ -1,5 +1,14 @@
 import type { RefObject } from 'react';
-import { ChevronRight, Copy, Link2, LogOut, Users, X } from 'lucide-react';
+import {
+  ChevronRight,
+  Copy,
+  Eye,
+  EyeOff,
+  Link2,
+  LogOut,
+  Users,
+  X,
+} from 'lucide-react';
 import { labelDate, memberLabel, type Room } from '../../lib/meeting';
 import type { PushState } from '../../lib/push-registration';
 import type { OpenSheet, Sheet, View } from './types';
@@ -33,6 +42,12 @@ type MeetingSheetsProps = {
   onPushEnable: () => void;
   onPushDisable: () => void;
   onPushLater: () => void;
+  // The 회원 탈퇴 sheet: the rooms on the home list, and the PIN in `input`.
+  rooms: Room[];
+  pinVisible: boolean;
+  onPinVisibleChange: (visible: boolean) => void;
+  deleting: boolean;
+  onDeleteAccount: () => void;
 };
 
 export const pushUnsupportedText =
@@ -262,6 +277,90 @@ function LinkSheet({
   );
 }
 
+// G9·G10: what happens to the rooms on the home list, then the PIN.
+function DeleteAccountSheet({
+  user,
+  rooms,
+  input,
+  inputRef,
+  pinVisible,
+  deleting,
+  onInputChange,
+  onPinVisibleChange,
+  onDeleteAccount,
+}: Pick<
+  MeetingSheetsProps,
+  | 'user'
+  | 'rooms'
+  | 'input'
+  | 'inputRef'
+  | 'pinVisible'
+  | 'deleting'
+  | 'onInputChange'
+  | 'onPinVisibleChange'
+  | 'onDeleteAccount'
+>) {
+  const handed = rooms.filter(
+    (r) => r.host === user && r.members.length > 1,
+  ).length;
+  const alone = rooms.filter((r) => r.members.length === 1).length;
+  const ready = !deleting && /^\d{4}$/.test(input);
+  return (
+    <>
+      <h2 id="sheet-title">회원 탈퇴</h2>
+      <p>탈퇴하면 계정과 닉네임이 바로 지워지고 되돌릴 수 없어요.</p>
+      {rooms.length > 0 && (
+        <p>참여 중인 모임 {rooms.length}개에서 나가고 제출한 표가 삭제돼요.</p>
+      )}
+      {handed > 0 && (
+        <p>방장인 모임 {handed}개는 가장 먼저 들어온 친구에게 넘어가요.</p>
+      )}
+      {alone > 0 && <p>혼자 있는 모임 {alone}개는 사라져요.</p>}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ready) onDeleteAccount();
+        }}
+      >
+        <div className="pin-field">
+          <label className="field">
+            숫자 4자리 비밀번호
+            <input
+              autoFocus
+              ref={inputRef}
+              type={pinVisible ? 'text' : 'password'}
+              autoComplete="current-password"
+              inputMode="numeric"
+              required
+              pattern="[0-9]{4}"
+              maxLength={4}
+              value={input}
+              onChange={(e) => onInputChange(e.target.value.replace(/\D/g, ''))}
+              placeholder="숫자 4자리"
+            />
+          </label>
+          <button
+            type="button"
+            className="icon-button pin-toggle"
+            aria-label="비밀번호 보기"
+            aria-pressed={pinVisible}
+            onClick={() => onPinVisibleChange(!pinVisible)}
+          >
+            {pinVisible ? (
+              <EyeOff size={20} color="#8b95a1" aria-hidden />
+            ) : (
+              <Eye size={20} color="#8b95a1" aria-hidden />
+            )}
+          </button>
+        </div>
+        <button type="submit" className="secondary danger" disabled={!ready}>
+          탈퇴하기
+        </button>
+      </form>
+    </>
+  );
+}
+
 function SettingsSheet({
   room,
   view,
@@ -273,6 +372,7 @@ function SettingsSheet({
   onRemoveMember,
   onCloseRoom,
   onLogout,
+  deleting,
   pushState,
   pushWorking,
   onPushEnable,
@@ -289,6 +389,7 @@ function SettingsSheet({
   | 'onRemoveMember'
   | 'onCloseRoom'
   | 'onLogout'
+  | 'deleting'
   | 'pushState'
   | 'pushWorking'
   | 'onPushEnable'
@@ -355,9 +456,16 @@ function SettingsSheet({
             onPushEnable={onPushEnable}
             onPushDisable={onPushDisable}
           />
-          <button className="menu-row" onClick={onLogout}>
+          {/* Closed from a deletion's submit to its result (C5·G1). */}
+          <button className="menu-row" disabled={deleting} onClick={onLogout}>
             <LogOut />
             로그아웃
+          </button>
+          <button
+            className="menu-row danger"
+            onClick={() => onOpenSheet('deleteAccount')}
+          >
+            회원 탈퇴
           </button>
         </>
       )}
@@ -393,8 +501,15 @@ export function MeetingSheets({
   onPushEnable,
   onPushDisable,
   onPushLater,
+  rooms,
+  pinVisible,
+  onPinVisibleChange,
+  deleting,
+  onDeleteAccount,
 }: MeetingSheetsProps) {
   if (!sheet) return null;
+  // The 회원 탈퇴 sheet goes back to "내 계정"; every other sheet closes.
+  const back = () => onOpenSheet(sheet === 'deleteAccount' ? 'settings' : null);
   return (
     <dialog
       ref={dialogRef}
@@ -402,14 +517,17 @@ export function MeetingSheets({
       aria-labelledby="sheet-title"
       onCancel={(event) => {
         event.preventDefault();
-        onOpenSheet(null);
+        back();
       }}
     >
       <div className="sheet-handle" />
       <button
-        className="sheet-close icon-button"
+        className={
+          'sheet-close icon-button' +
+          (sheet === 'deleteAccount' ? ' keeps-pointer' : '')
+        }
         aria-label="닫기"
-        onClick={() => onOpenSheet(null)}
+        onClick={back}
       >
         <X />
       </button>
@@ -452,10 +570,24 @@ export function MeetingSheets({
           onRemoveMember={onRemoveMember}
           onCloseRoom={onCloseRoom}
           onLogout={onLogout}
+          deleting={deleting}
           pushState={pushState}
           pushWorking={pushWorking}
           onPushEnable={onPushEnable}
           onPushDisable={onPushDisable}
+        />
+      )}
+      {sheet === 'deleteAccount' && (
+        <DeleteAccountSheet
+          user={user}
+          rooms={rooms}
+          input={input}
+          inputRef={inputRef}
+          pinVisible={pinVisible}
+          deleting={deleting}
+          onInputChange={onInputChange}
+          onPinVisibleChange={onPinVisibleChange}
+          onDeleteAccount={onDeleteAccount}
         />
       )}
       {sheet === 'push' && (

@@ -1,8 +1,11 @@
 import { env, waitUntil } from 'cloudflare:workers';
+import { accountDeleteDeps, deleteAccount } from '../../../lib/account-delete';
 import {
+  confirmAccount,
   limitActions,
   logIn,
   logOut,
+  sessionAccount,
   sessionHash,
   sessionUser,
   signUp,
@@ -14,6 +17,7 @@ import type {
   MeetingSnapshot,
 } from '../../../lib/meeting-contract';
 import { dispatchPushNotices } from '../../../lib/push-dispatch';
+import type { PushNotice } from '../../../lib/push-notices';
 import {
   d1VapidKeyStore,
   removePushSubscription,
@@ -51,6 +55,17 @@ const reply = (
   });
 const cookieToken = (req: Request) =>
   req.headers.get('cookie')?.match(/(?:^|;\s*)wwm_session=([^;]+)/)?.[1] || '';
+const pushDelivery = () => ({
+  dispatch: (notices: PushNotice[]) =>
+    dispatchPushNotices(notices, {
+      db: db(),
+      vapid: d1VapidKeyStore(db()),
+      // Bound call: Workers' fetch rejects a foreign `this`.
+      fetch: (input, init) => fetch(input, init),
+      blocked: isPushSendBlocked(env),
+    }),
+  schedule: waitUntil,
+});
 const cookie = (req: Request, value: string, age: number) =>
   `wwm_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(req.url).protocol === 'https:' ? '; Secure' : ''}`;
 export async function GET(req: Request) {
@@ -117,6 +132,34 @@ export async function POST(req: Request) {
         },
       );
     }
+    if (a.type === 'deleteAccount') {
+      // Issue #36 Q16: the session and its account generation in one read;
+      // the PIN check and every deletion write use that generation.
+      const session = await sessionAccount(db(), cookieToken(req));
+      if (!session) return reply({ error: '다시 로그인해 주세요.' }, 401);
+      if (a.account !== session.name)
+        return reply(
+          { error: '로그인한 계정이 바뀌었어요. 다시 확인해 주세요.' },
+          400,
+        );
+      const account = await confirmAccount(db(), session, {
+        pin: a.pin,
+        ip: req.headers.get('cf-connecting-ip'),
+      });
+      // The generation is already gone (G7b): nothing to delete.
+      if (!account) return reply({});
+      const result = await deleteAccount(
+        accountDeleteDeps(db(), pushDelivery()),
+        account,
+        cookieToken(req),
+      );
+      if (result === 'exhausted')
+        return reply(roomSaveConflict.body, roomSaveConflict.status);
+      if (result === 'sessionGone')
+        return reply({ error: '다시 로그인해 주세요.' }, 401);
+      // No Set-Cookie (G1): another tab may have signed in to another account.
+      return reply({});
+    }
     const user = await sessionUser(db(), cookieToken(req));
     if (!user) return reply({ error: '다시 로그인해 주세요.' }, 401);
     if (a.type === 'logout') {
@@ -170,18 +213,7 @@ export async function POST(req: Request) {
       return reply({ room: await withNames(db(), r) });
     }
     const saved = await saveRoomAction(
-      {
-        ...roomRowDeps(db(), a),
-        dispatch: (notices) =>
-          dispatchPushNotices(notices, {
-            db: db(),
-            vapid: d1VapidKeyStore(db()),
-            // Bound call: Workers' fetch rejects a foreign `this`.
-            fetch: (input, init) => fetch(input, init),
-            blocked: isPushSendBlocked(env),
-          }),
-        schedule: waitUntil,
-      },
+      { ...roomRowDeps(db(), a), ...pushDelivery() },
       user,
       a,
     );

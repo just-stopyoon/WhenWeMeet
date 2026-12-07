@@ -13,9 +13,9 @@
     "lint": "oxlint app api components hooks lib",
     "lint:all": "oxlint .",
     "format": "oxfmt",
-    "test:api": "playwright test --project=api",
-    "test:e2e": "playwright test --project=chromium-360 --project=chromium-430",
-    "test:all": "npm test && playwright test",
+    "test:api": "playwright test --project=api --project=api-account-delete",
+    "test:e2e": "playwright test --project=chromium-360 --project=chromium-430 --project=chromium-360-account-delete --project=chromium-430-account-delete",
+    "test:all": "node scripts/test-all.mjs",
     "typecheck": "tsc --noEmit --incremental false",
     "lint:tests": "oxlint tests"
   },

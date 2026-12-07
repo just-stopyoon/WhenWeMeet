@@ -438,6 +438,7 @@ for (const [mode, row] of [
       `${account.name}님으로 이용 중이에요.`,
       row,
       '로그아웃',
+      '회원 탈퇴',
     ]);
     const enable = dialog.getByRole('button', { name: '알림 켜기' });
     if (mode === 'off') await expect(enable).toBeEnabled();
@@ -466,6 +467,7 @@ test('"내 계정" 알림 줄: 마지막 응답에 공개 키가 없으면 알�
     '내 계정',
     `${account.name}님으로 이용 중이에요.`,
     '로그아웃',
+    '회원 탈퇴',
   ]);
 });
 

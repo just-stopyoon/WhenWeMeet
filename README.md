@@ -59,14 +59,14 @@ npm run start
 
 기기마다 알림을 켤 수 있습니다(Web Push). 켜 두면 자기 차례가 왔을 때와 약속 장소가 확정됐을 때 기기 알림을 받습니다. 행동한 본인은 받지 않습니다.
 
-| 순간                                                | 받는 사람      |
-| --------------------------------------------------- | -------------- |
-| 일정 마감(모두 제출해 날짜 정하기로 넘어감)         | 방장           |
-| 참석 확인 요청(방장이 후보 밖 날짜를 직접 고름)     | 방장 외 구성원 |
-| 지역 투표 시작(날짜가 정해지거나 참석 확인이 끝남)  | 참석자         |
-| 동률(지역 투표가 동률로 끝남)                       | 방장           |
-| 재투표 시작                                         | 참석자         |
-| 장소 확정(투표·추첨·탈퇴·강퇴로 최종 지역이 정해짐) | 구성원 전원    |
+| 순간                                                            | 받는 사람      |
+| --------------------------------------------------------------- | -------------- |
+| 일정 마감(모두 제출해 날짜 정하기로 넘어감)                     | 방장           |
+| 참석 확인 요청(방장이 후보 밖 날짜를 직접 고름)                 | 방장 외 구성원 |
+| 지역 투표 시작(날짜가 정해지거나 참석 확인이 끝남)              | 참석자         |
+| 동률(지역 투표가 동률로 끝남)                                   | 방장           |
+| 재투표 시작                                                     | 참석자         |
+| 장소 확정(투표·추첨·나가기·강퇴·회원 탈퇴로 최종 지역이 정해짐) | 구성원 전원    |
 
 - 날짜 다시 고르기, 링크 추가·삭제, 참가, 방장 넘기기, 모임 종료는 알리지 않습니다. 멤버가 나가거나 강퇴되어 단계가 넘어가도 같은 알림을 보냅니다.
 - 알림 제목은 방 이름, 본문은 사건과 날짜(정해져 있을 때)·지역(장소 확정 때만)입니다. 닉네임·초대 코드·아이디는 넣지 않습니다. 같은 모임의 새 알림은 이전 알림을 대체합니다.
@@ -86,12 +86,15 @@ npm run start
 - 계정·여러 모임·고정 정원·기간 검증·달력 제출·날짜 후보·참석 재확인
 - 지역 추가 마감·투표·동률 재투표·추첨·최종 링크 보드
 - 방장 위임·강퇴·나가기·종료·만료 조회 제한
+- 회원 탈퇴(비밀번호 재확인, 모든 모임에서 나가기·방장 자동 위임·혼자인 모임 삭제·링크 작성자 기록 삭제)
 - D1 영구 저장, HttpOnly 세션 쿠키, 초대 링크와 코드 입장, 4초 간격 동기화
 - 서버 권한 검사, PIN 솔트/PBKDF2 해시, 로그인 시도 제한, 동시 변경 충돌 재시도
 
 ## 실제 서비스와의 차이
 
-이메일 발송과 네이버 정보 자동 완성은 미구현입니다. 알림은 즉시 알림만 있고 예약 알림·모임별 끄기는 없습니다(위 "알림"). 이메일 입력창도 숨겼습니다. PIN 복구는 지원하지 않습니다. 4자리 PIN은 사용자 요청에 따른 간편 인증이며, 높은 보안 수준을 요구하는 개인정보를 저장하는 용도로 설계하지 않았습니다.
+이메일 발송과 네이버 정보 자동 완성은 미구현입니다. 알림은 즉시 알림만 있고 예약 알림·모임별 끄기는 없습니다(위 "알림"). 이메일 입력창도 숨겼습니다. PIN 복구는 지원하지 않습니다. 회원 탈퇴는 계정·닉네임·모든 기기의 세션과 알림 등록·이 아이디의 시도 기록을 즉시 지우며 유예·복구는 없습니다. 아이디는 다시 쓸 수 있고, 같은 아이디로 다시 가입하면 빈 계정입니다. 4자리 PIN은 사용자 요청에 따른 간편 인증이며, 높은 보안 수준을 요구하는 개인정보를 저장하는 용도로 설계하지 않았습니다.
+
+회원 탈퇴의 알려진 한계: 탈퇴 직전에 이미 인증되어 진행 중이던 다른 탭·기기의 요청은 계정 확인 없이 씁니다. 그 요청이 탈퇴 도중이나 뒤에 끝나면 모임 action(참가·모임 만들기·일정·투표 등)은 정리가 끝난 모임이나 새 모임의 구성원·방장·응답에, 링크 추가는 그 링크의 작성자에 아이디를 남길 수 있고, 행동 한도 기록은 15분 동안 남을 수 있습니다. 알림 등록은 남지 않습니다. 한 탭에서는 저장과 탈퇴를 차례로 보내므로 생기지 않습니다. 이 틈은 시험으로 막지 않았습니다.
 
 날짜는 한국 시간 기준입니다. 약속일 다다음날 00:00부터 접근할 수 없으며 이후 첫 API 요청에서 만료된 방을 삭제합니다. 무접속 상태에서 정확히 00:00에 물리 삭제하는 예약 작업은 아직 없습니다. 개발 DB는 `.wrangler` 아래 로컬 저장소로, 배포 DB와 분리됩니다. `drizzle/0000_shared_rooms.sql`은 배포용 초기 스키마이며 로컬 API도 동일 테이블을 준비합니다.
 
@@ -115,22 +118,23 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 
 ## 코드 위치
 
-- `app/page.tsx`: 화면 조합·입력 초안·명시적 액션 호출·성공 후 이동·오류/토스트·시트 포커스
-- `components/meeting/`: 홈·로그인·생성·참가 화면, 모임 단계별 화면과 공통 표시 요소. `meeting-sheets.tsx`는 공통 dialog와 일곱 종류의 시트 내용(성공 직후 알림 바텀시트, "내 계정"의 "알림" 줄 포함)을 담당
-- `hooks/use-meeting-sync.ts`: 초기 조회·4초 폴링·서버의 사용자/모임 상태·알림 공개 키·저장 중 상태와 `pending`/`generation` 동시성 제어. 첫 URL의 `?join=`·`?room=` 진입 값을 한 번 읽고, 첫 URL의 모임 링크 보관과 소비(판정·URL 정리), 계정 세션 전환(로그인·회원가입·로그아웃, 세션 세대)을 맡음
+- `app/page.tsx`: 화면 조합·입력 초안·명시적 액션 호출·성공 후 이동·오류/토스트·시트 포커스. 회원 탈퇴 시트는 연 때의 화면 계정에만 쓰고, 열린 동안 화면 계정이 바뀌면 입력한 PIN을 버리고 요청 없이 닫음. 탈퇴 결과에 따라 토스트를 띄우고 세션이 끝나면 로그인 화면 제목으로 이동
+- `components/meeting/`: 홈·로그인·생성·참가 화면, 모임 단계별 화면과 공통 표시 요소. `meeting-sheets.tsx`는 공통 dialog와 여덟 종류의 시트 내용(성공 직후 알림 바텀시트, "내 계정"의 "알림" 줄, "내 계정"에서 여는 회원 탈퇴 시트 포함)을 담당
+- `hooks/use-meeting-sync.ts`: 초기 조회·4초 폴링·서버의 사용자/모임 상태·알림 공개 키·저장 중 상태와 `pending`/`generation` 동시성 제어. 첫 URL의 `?join=`·`?room=` 진입 값을 한 번 읽고, 첫 URL의 모임 링크 보관과 소비(판정·URL 정리), 계정 세션 전환(로그인·회원가입·로그아웃·회원 탈퇴, 세션 세대)을 맡음
 - `lib/room-entry.ts`: 모임 링크의 순수 판정. 첫 URL 해석(초대 링크 우선, 빈 `join`도 모임 링크를 버림), 열 수 있는 모임의 형태 검사, 형태·구성원·만료로 열지 판정. 브라우저 전역 객체를 쓰지 않고, 보관·URL 정리·화면 이동은 부르는 쪽이 함
 - `hooks/use-push-notifications.ts`: `lib/push-registration.ts`를 화면에 잇는 껍질. 매 commit마다 계정·공개 키를 넘기고(계정이 같아도 알림 권한이 바뀌었으면 다시 판정) 상태를 render하며, 브라우저 기기 adapter(`browserPushDevice()`)와 조용한 다시 맞추기 요청(`meetingApi`)을 조립해 넣음
 - `lib/push-registration.ts`: 이 기기의 알림 등록 규칙. 상태 판정(확인 전·키 없음·미지원·거절·준비 중·켜짐·꺼짐), 켜기·끄기, 로그아웃(기기 구독 해지를 시작하고 기다리지 않고 logout 요청), 계정·세션이 바뀔 때마다 세대·endpoint 쌍당 한 번의 다시 맞추기(실패한 쌍은 다음 탭 복귀 때 구독 조회가 성공한 뒤에만 같은 쌍으로 다시 보냄. 같은 세대에서 endpoint가 A→B로 바뀌는 사이 늦게 성공한 A가 B의 등록 표시를 덮으면 B를 한 번 더 보내는데, 리팩터링 전 hook에도 있던 동작이라 그대로 둠). 기기·서버 작업의 결과는 그 작업을 시작한 계정 세대가 지금도 현재일 때만 반영. 전역 `window`·`document`·`navigator` 접근은 `browserPushDevice()` 안에만 두고, module은 그 adapter가 돌려준 등록·구독 객체의 `pushManager.getSubscription()`·`subscribe()`·`unsubscribe()`를 직접 부름
 - `public/sw.js`: service worker. `push`(알림 표시)와 `notificationclick`(열린 창 이동 또는 새 창)만 처리
 - `components/meeting/connection-view.tsx`: 초기 연결 로딩·오류·수동 재시도 화면
-- `lib/meeting-api.ts`: 공통 계약을 사용하는 GET/POST·JSON 파싱·HTTP 오류 변환
-- `app/api/meeting/route.ts`: HTTP 처리. 출처·요청 크기 검사, 세션 쿠키, `no-store` 응답, 오류 문구 변환, 액션 분기와 D1 바인딩 `DB` 연결. 생성 입력 검사·초대 코드 생성과 `lib/room-save.ts` 호출도 여기서 함. 다른 출처 POST는 거절하기 전에 `lib/discard-body.ts`로 본문을 64KiB·1초 상한 안에서 읽어 버림
-- `lib/account-store.ts`: 가입·로그인·로그아웃·세션 사용자 조회와 시도 제한(IP·아이디·행동). PIN의 PBKDF2 해시와 세션 토큰 SHA-256 해시는 이 파일에서만 함
-- `lib/room-store.ts`: 테이블 준비와 만료 정리(`initialize`), 모임 목록·구성원 닉네임, 모임 생성 INSERT, `lib/room-save.ts`가 쓰는 행 읽기와 버전 조건부 UPDATE
+- `lib/meeting-api.ts`: 공통 계약을 사용하는 GET/POST·JSON 파싱·HTTP 오류 변환. 회원 탈퇴는 상태 코드를 그대로 받는 `postMeeting`으로 보냄
+- `app/api/meeting/route.ts`: HTTP 처리. 출처·요청 크기 검사, 세션 쿠키, `no-store` 응답, 오류 문구 변환, 액션 분기와 D1 바인딩 `DB` 연결. 생성 입력 검사·초대 코드 생성과 `lib/room-save.ts` 호출도 여기서 함. 회원 탈퇴는 PIN을 다시 확인한 뒤 `lib/account-delete.ts`에 D1과 `waitUntil`을 넘김. 다른 출처 POST는 거절하기 전에 `lib/discard-body.ts`로 본문을 64KiB·1초 상한 안에서 읽어 버림
+- `lib/account-store.ts`: 가입·로그인·로그아웃·세션 사용자 조회와 시도 제한(IP·아이디·행동). PIN의 PBKDF2 해시와 세션 토큰 SHA-256 해시는 이 파일에서만 함. 세션은 PIN을 확인한 계정 세대(아이디+솔트)가 있을 때만 발급. 회원 탈퇴의 세션·계정 세대 조회, PIN 재확인, 다른 기기 세션 삭제(①), 계정 쪽 행 한 batch 삭제(③)
+- `lib/account-delete.ts`: 회원 탈퇴 흐름. ① 다른 기기 세션 삭제 → ② 계정이 남은 모임마다 저장 루프로 `withoutAccount` 적용 → ③ 계정 행 삭제를 이 순서로 잇는 유일한 module(계정 store와 모임 store는 서로 import하지 않음). 모든 쓰기는 PIN을 확인한 계정 세대 조건을 같은 문장에 걸어, 같은 아이디로 다시 가입한 계정은 건드리지 않음
+- `lib/room-store.ts`: 테이블 준비와 만료 정리(`initialize`), 모임 목록·구성원 닉네임, 모임 생성 INSERT, `lib/room-save.ts`가 쓰는 행 읽기와 버전 조건부 UPDATE. 회원 탈퇴 대상 모임 찾기(`roomIdsWithAccount`, 종료된 모임 포함)와 계정 세대 조건을 건 모임 읽기·UPDATE·DELETE(`accountRoomDeps`)
 - `lib/sql.ts`: 두 module과 `lib/push-store.ts`·`lib/push-dispatch.ts`가 D1 대신 받는 최소 SQL 타입(타입만, 실행 코드 없음)
-- `lib/room-actions.ts`: 서버에서 실행하는 권한 및 투표 상태 전환
+- `lib/room-actions.ts`: 서버에서 실행하는 권한 및 투표 상태 전환. 회원 탈퇴용 `withoutAccount`(구성원 제거·방장 자동 위임·혼자인 모임 삭제·링크 작성자 기록 삭제, 종료된 모임에도 적용, 클라이언트 action으로는 부를 수 없음)
 - `lib/room-rules.ts`: 모임 규칙(한국 날짜·만료·날짜 범위·지역 투표·후보·링크 추가·생성 조건)의 판정과 실패 문구. 화면 미리 검사와 서버 판정이 함께 쓴다.
-- `lib/room-save.ts`: 모임 수정의 저장 루프(버전 조건부 UPDATE 최대 8회)와 성공한 시도 한 번의 알림 발송 예약
+- `lib/room-save.ts`: 모임 수정의 저장 루프(버전 조건부 UPDATE 최대 8회)와 성공한 시도 한 번의 알림 발송 예약. 적용 함수를 받는 `editRoom`이 저장됨·삭제됨·행 없음·변경 없음·계정 없음·충돌 소진을 구별하고, `saveRoomAction`과 회원 탈퇴가 함께 씀
 - `lib/push-notices.ts`: 단계 전환별 받는 사람과 알림 제목·본문·여는 주소를 정하는 순수 함수
 - `lib/push-dispatch.ts`: 예약된 발송. 받는 계정의 유효한 구독을 골라 보내고 404·410 구독을 정리
 - `lib/web-push.ts`: Web Push 발송(RFC 8291 `aes128gcm` 암호화·RFC 8292 VAPID 서명·리디렉션 금지·제한 시간·결과 분류)
@@ -151,7 +155,7 @@ TDS의 명확한 위계, 블루 액션, 중립색, 넓은 여백과 모바일 �
 - `public/manifest.webmanifest`: 홈 화면 앱 정보(이름·시작 주소·standalone·색·아이콘 목록)
 - `public/icons/`: 홈 화면 아이콘(`icon-192.png`·`icon-512.png`·`icon-maskable-512.png`·`apple-touch-icon.png`). `app-logo.png`의 흰 여백을 잘라 파란 배경을 가장자리까지 채운 그림
 
-화면은 변경하려는 동작을 명시적인 `/api/meeting` 액션으로 전송합니다. 모임 객체의 차이로 동작을 추론하거나 클라이언트에서 참석자·추첨 결과·링크 ID를 생성하지 않고 서버 응답을 반영합니다. 로그인은 사용자와 방 목록, 로그아웃은 빈 객체, 모임 변경은 방을 반환하며 본인 탈퇴의 `{ room: null }`은 정상 응답입니다.
+화면은 변경하려는 동작을 명시적인 `/api/meeting` 액션으로 전송합니다. 모임 객체의 차이로 동작을 추론하거나 클라이언트에서 참석자·추첨 결과·링크 ID를 생성하지 않고 서버 응답을 반영합니다. 로그인은 사용자와 방 목록, 로그아웃은 빈 객체, 모임 변경은 방을 반환하며 본인 나가기의 `{ room: null }`은 정상 응답입니다.
 
 화면 컴포넌트는 필요한 값과 이름 있는 동작 콜백을 받습니다. API를 직접 호출하거나 서버 상태를 복제하지 않습니다. 입력 초안과 dialog/ref·포커스/스크롤 생명주기는 페이지에 남겨 화면 전환과 폴링 중에도 기존 동작을 유지합니다. 화면을 바꿀 때 동기화 훅을 다시 만들지 않으며, 초기/오류/저장 콜백은 안정적으로 유지하고 일반 조회 콜백은 화면·활성 모임이 바뀔 때만 변경합니다.
 
@@ -187,7 +191,7 @@ npm run test:e2e
 | `npm test`           | Node 내장 러너의 단위 테스트 401개                                     |
 | `npm run test:api`   | 실제 로컬 HTTP·Workers·D1의 인증·권한·상태 전환·동시 저장              |
 | `npm run test:e2e`   | Chromium 360px·430px의 실제 사용자 흐름 및 별도 UI 시계·응답 순서 검사 |
-| `npm run test:all`   | 단위·API·브라우저 전체, 앱 빌드 한 번                                  |
+| `npm run test:all`   | 단위 한 번, 그다음 Playwright 두 묶음(묶음마다 앱 빌드·새 서버·새 D1)  |
 
 `npm test`는 TypeScript로 `tests/*.test.ts`를 임시 폴더에 CommonJS로 컴파일하고, 저장소 `node_modules`를 `NODE_PATH`에 더해 실행한 뒤 정리합니다. Playwright는 `tests/api/`, `tests/e2e/`의 `.spec.ts`만 실행합니다. `test:e2e`의 `meeting.spec.ts`, `sheet-focus.spec.ts`, `meeting-actions.spec.ts`, `meeting-entry.spec.ts`는 실제 API/D1로 사용자 흐름·요청 payload·저장·바텀시트 포커스를 검사합니다. `timing.spec.ts`, `sheet-focus-mocked.spec.ts`, `meeting-actions-mocked.spec.ts`, `meeting-sync.spec.ts`, `meeting-schedule-sync.spec.ts`는 명시적인 모의 응답으로 한국 자정·복귀 이벤트·지연 GET 방어·강제 상태 변경·저장 실패 후 입력과 포커스·초기 조회와 폴링 주기·저장 중 중복 요청 억제·일정 초안 유지를 검증하며 D1 저장 검증을 대신하지 않습니다. `tests/meeting-contract.types.ts`의 요청·응답 계약 검사는 `npm run typecheck`에서 수행합니다.
 
@@ -195,7 +199,6 @@ npm run test:e2e
 
 모임 링크의 형태·구성원·만료 판정은 `tests/room-entry.test.ts`(node)에 있습니다. 진입 흐름(로그인 전 보관, 로그인 실패 뒤 유지, 한 번만 소비, 초대 링크 우선)은 `tests/e2e/room-entry.spec.ts`(실제 API/D1와 모의 응답)에, 로그아웃 중복 방지는 `meeting-sync.spec.ts`에 있습니다.
 로그아웃 뒤 로그인 입력 초기화와 비밀번호 보기는 `signup.spec.ts`, 겹친 익명 응답과 새 입력 보존은 `meeting-sync.spec.ts`, 초대 코드 초기화와 재로그인은 `room-entry.spec.ts`에서 확인합니다.
-
 
 `initial-connection-mocked.spec.ts`는 초기 네트워크·HTTP·JSON 오류, 30초 제한, 취소를 무시한 지연 응답, 중복 재시도와 로그인/회원가입 후 초대 보존을 모의 응답으로 검사합니다. `initial-connection.spec.ts`는 첫 조회 실패만 주입한 뒤 실제 로컬 Workers/D1로 기존 세션·로그인·회원가입 및 참가 저장을 검사하며, 참가 실패 시 코드·URL 유지와 성공 후 새로고침도 확인합니다. 두 화면 크기의 오류·재시도·초대 코드 보존 캡처는 `outputs/verification/initial-connection-retry/`와 Playwright 첨부 자료에 저장합니다.
 
@@ -207,9 +210,11 @@ npm run test:e2e
 
 API·브라우저 명령은 Playwright의 `webServer`로 `scripts/test-server.mjs`를 실행합니다. 앱을 빌드한 뒤 **127.0.0.1:4317**에서 로컬 Wrangler를 `--local-upstream 127.0.0.1:4317`로 시작하고(Host가 운영 도메인으로 바뀌지 않게, 위 "실행"), 실행마다 만든 OS 임시 디렉터리에 D1을 저장합니다. 포트가 사용 중이면 실패하며 기존 서버를 재사용하거나 종료하지 않습니다. 실행기 자식의 준비 신호와 `/api/meeting` 응답을 확인한 후 테스트를 시작합니다. 정상 종료·테스트 실패·Ctrl+C에서는 해당 프로세스와 임시 D1을 정리합니다. 평소 쓰는 `.wrangler/`와 개발 서버는 유지합니다. macOS와 Ubuntu에서 사용하는 프로세스 종료 방식입니다.
 
+`npm run test:all`(`scripts/test-all.mjs`)은 단위 테스트를 한 번 돌린 뒤 Playwright를 두 묶음으로 나눠 차례로 실행합니다. `main`은 `api`·`chromium-360`·`chromium-430` 프로젝트(회원 탈퇴의 실제 API·화면 시험을 뺀 전체), `account-delete`는 `api-account-delete`(`tests/api/account-delete.spec.ts`)와 `chromium-360-account-delete`·`chromium-430-account-delete`(`tests/e2e/account-delete.spec.ts`) 프로젝트입니다. 묶음마다 위 테스트 서버를 새로 띄우므로 임시 D1과 그 안의 로그인 시도 기록이 따로입니다. 제품의 공유 IP 로그인 시도 한도(`lib/account-store.ts`, 50회)는 테스트 접속 주소 하나에 걸리므로, 한 서버에서 전체를 돌리면 시험이 쓰는 시도 수가 한도를 넘습니다. 두 묶음은 4317 포트를 순서대로 씁니다. 앞 묶음이 실패해도 다음 묶음을 실행하고, 하나라도 실패하면 종료 코드 1입니다. 단위 테스트가 실패하면 Playwright를 실행하지 않습니다. `npx playwright test`를 직접 부르면 한 서버에서 모든 프로젝트를 돌려 이 한도에 닿을 수 있습니다.
+
 처음에는 단일 워커·자동 재시도 없이 실행합니다. 프로젝트별 계정 3개를 재사용하고 테스트별로 새 방을 만듭니다. 로그인·로그아웃 검사는 별도 세션을 사용합니다. 재사용용 `storageState` 파일은 만들지 않습니다. 실패 trace에는 임시 테스트 PIN·세션 쿠키가 포함될 수 있으며, 해당 계정과 세션은 실행 종료 시 임시 D1과 함께 삭제됩니다. 운영 계정·Cloudflare 토큰·운영 DB는 사용하지 않고 제품의 인증·요청 제한을 그대로 적용합니다.
 
-실패 시 `test-artifacts/server.log`, `test-results/`의 스크린샷·trace, `playwright-report/`의 HTML 보고서를 확인합니다. `npx playwright show-report`로 마지막 보고서를 열 수 있습니다. 결과물은 Git에서 제외됩니다. 테스트가 성공해도 서버 로그와 JSON 결과는 남으며 다음 실행에서 덮어씁니다.
+실패 시 `test-artifacts/server.log`, `test-results/`의 스크린샷·trace, `playwright-report/`의 HTML 보고서를 확인합니다. `npm run test:all`은 묶음이 끝날 때마다 이 다섯 가지(`server.log`·`server.json`·`results.json`·`test-results/`·`playwright-report/`)를 `test-artifacts/main/`과 `test-artifacts/account-delete/`로 옮깁니다. `npx playwright show-report`로 마지막 보고서를 열 수 있고, `test:all` 뒤에는 `npx playwright show-report test-artifacts/main/playwright-report`처럼 묶음 폴더를 지정합니다. 결과물은 Git에서 제외됩니다. 테스트가 성공해도 서버 로그와 JSON 결과는 남으며 다음 실행에서 덮어씁니다.
 
 `.github/workflows/test.yml`은 PR 및 `main` 푸시에서 타입 검사·`npm run lint:all`·전체 테스트를 실행하고, 실패 자료를 7일간 보관합니다. 새 커밋은 같은 PR/브랜치의 이전 실행을 취소합니다. 이 workflow는 배포하지 않습니다. `main` push의 `Tests`가 성공하면 `Deploy` workflow가 이어서 돕니다(아래 "배포와 마이그레이션").
 
@@ -281,7 +286,7 @@ GitHub Actions의 `Migrate` workflow(`.github/workflows/migrate.yml`, `workflow_
 | `meeting_location_confirmed` | 마지막 지역 투표 또는 무작위 선택으로 최종 지역 확정        |
 | `place_link_added`           | 음식점·카페 링크 추가 성공                                  |
 
-마지막 지역 투표는 `region_vote_submitted`와 `meeting_location_confirmed` 두 개, 무작위 확정은 `meeting_location_confirmed` 하나를 보냅니다. 이벤트에는 사용자 정의 매개변수를 보내지 않습니다. 이벤트 횟수는 고유 모임 수나 고유 인원 수가 아닙니다. 새로고침, 정기 조회, 로그인 및 실패한 제출은 위 이벤트를 발생시키지 않습니다. 서버 응답을 브라우저에서 관찰하는 방식이므로 추적 차단·탭 종료 등에 따른 누락이 가능하며 DB 통계의 대체 수단이 아닙니다. 멤버 강퇴·탈퇴로 자동 확정되는 지역은 이 이벤트 범위에서 제외합니다.
+마지막 지역 투표는 `region_vote_submitted`와 `meeting_location_confirmed` 두 개, 무작위 확정은 `meeting_location_confirmed` 하나를 보냅니다. 이벤트에는 사용자 정의 매개변수를 보내지 않습니다. 이벤트 횟수는 고유 모임 수나 고유 인원 수가 아닙니다. 새로고침, 정기 조회, 로그인 및 실패한 제출은 위 이벤트를 발생시키지 않습니다. 서버 응답을 브라우저에서 관찰하는 방식이므로 추적 차단·탭 종료 등에 따른 누락이 가능하며 DB 통계의 대체 수단이 아닙니다. 구성원 강퇴·나가기·회원 탈퇴로 자동 확정되는 지역은 이 이벤트 범위에서 제외합니다.
 
 개인정보 규칙:
 

@@ -9,7 +9,11 @@ import type { PushNotice } from '../lib/push-notices';
 import { d1VapidKeyStore, savePushSubscription } from '../lib/push-store';
 import type { SqlListDatabase, SqlListStatement } from '../lib/sql';
 import { base64UrlEncode } from '../lib/push-subscription';
+import { applyAction } from '../lib/room-actions';
 import {
+  editRoom,
+  type RoomEdit,
+  type RoomEditDeps,
   roomSaveConflict,
   saveRoomAction,
   type RoomRow,
@@ -239,6 +243,285 @@ void test('알림 예약이 동기 예외를 던져도 이미 저장된 방을 �
   };
   assert.equal((await saveRoomAction(deps, 'friend', submit))?.stage, 'date');
   assert.deepEqual(run.logs, ['WEB_PUSH_DISPATCH_FAILED']);
+});
+
+// ------------------------------------------------- widened loop (#36 T5)
+
+// Issue #36 G5: editRoom's five outcomes. `update` and `remove` share one
+// list of write results; `holds` answers the optional write condition.
+function edit(reads: (RoomRow | null)[], writes: boolean[], holds?: boolean[]) {
+  const run = loop(reads, writes);
+  let write = 0;
+  let hold = 0;
+  const deps: RoomEditDeps = {
+    ...run.deps,
+    update: async (current, updated) => {
+      run.events.push(`update v${current.version}`);
+      run.updatedStates.push(updated);
+      return writes[write++] ?? false;
+    },
+    remove: async (current) => {
+      run.events.push(`remove v${current.version}`);
+      return writes[write++] ?? false;
+    },
+  };
+  if (holds)
+    deps.conditionHolds = async () => {
+      run.events.push('holds');
+      return holds[hold++] ?? true;
+    };
+  return { ...run, deps };
+}
+const submitting: RoomEdit = {
+  actor: 'friend',
+  apply: (current) => applyAction(current, 'friend', submit),
+};
+const deleting: RoomEdit = { actor: 'friend', apply: () => null };
+const keeping: RoomEdit = {
+  actor: 'friend',
+  apply: (current) => ({ ...current }),
+  skipUnchanged: true,
+};
+const writesOf = (events: Events) =>
+  events.filter((event) => /^(update|remove)/.test(event));
+
+void test('넓힌 루프: 쓰기 0행 뒤 조건이 참이면 새로 읽어 다시 적용하고 이긴 시도로만 한 번 알린다', async () => {
+  // Attempt 1 reads a room where friend's submission changes no stage and
+  // loses; attempt 2 reads the room where it closes the schedule.
+  const run = edit(
+    [row(waiting(), 1), row(closing(), 2)],
+    [false, true],
+    [true],
+  );
+  const result = await editRoom(run.deps, submitting);
+  assert.equal(result.outcome, 'saved');
+  assert.deepEqual(result, { outcome: 'saved', room: run.updatedStates[1] });
+  assert.deepEqual(
+    run.updatedStates.map((state) => state.stage),
+    ['schedule', 'date'],
+  );
+  assert.deepEqual(run.events, [
+    'read 0',
+    'update v1',
+    'holds',
+    'read 1',
+    'update v2',
+    'dispatch',
+    'schedule',
+  ]);
+  assert.deepEqual(run.dispatched, [
+    [
+      {
+        account: 'host',
+        title: '모임',
+        body: '모두 일정을 제출했어요. 날짜를 정해 주세요.',
+        roomId: 'room-1',
+        url: '/?room=room-1',
+      },
+    ],
+  ]);
+});
+
+void test('넓힌 루프: 저장됨이어도 단계가 그대로이거나 받는 사람이 actor뿐이면 알리지 않는다', async () => {
+  const toDate = (current: Room): Room => ({ ...current, stage: 'date' });
+  const cases: [RoomEdit, number][] = [
+    // Control: the host is told when someone else moves the stage.
+    [{ actor: 'friend', apply: toDate }, 1],
+    // The only recipient is the actor.
+    [{ actor: 'host', apply: toDate }, 0],
+    // Saved, stage unchanged (e.g. only the host changed).
+    [
+      { actor: 'friend', apply: (current) => ({ ...current, host: 'friend' }) },
+      0,
+    ],
+  ];
+  for (const [change, notices] of cases) {
+    const run = edit([row(waiting(), 1)], [true]);
+    assert.equal((await editRoom(run.deps, change)).outcome, 'saved');
+    assert.equal(run.scheduled.length, notices);
+    assert.equal(run.dispatched.length, notices);
+  }
+});
+
+void test('넓힌 루프: 적용 결과가 null이면 행을 지우고 삭제됨이며 알리지 않는다', async () => {
+  const once = edit([row(closing(), 3)], [true], [true]);
+  assert.deepEqual(await editRoom(once.deps, deleting), {
+    outcome: 'deleted',
+  });
+  assert.deepEqual(once.events, ['read 0', 'remove v3']);
+  // A lost DELETE reads again and retries the DELETE on the new version.
+  const retried = edit(
+    [row(closing(), 1), row(closing(), 2)],
+    [false, true],
+    [true],
+  );
+  assert.deepEqual(await editRoom(retried.deps, deleting), {
+    outcome: 'deleted',
+  });
+  assert.deepEqual(retried.events, [
+    'read 0',
+    'remove v1',
+    'holds',
+    'read 1',
+    'remove v2',
+  ]);
+  for (const run of [once, retried]) {
+    assert.equal(run.scheduled.length, 0);
+    assert.equal(run.dispatched.length, 0);
+    assert.equal(run.updatedStates.length, 0);
+  }
+});
+
+void test('넓힌 루프: 행이 없으면 예외 없이 이미 정리됨(행 없음)이고 쓰지 않는다', async () => {
+  const first = edit([null], [], [true]);
+  assert.deepEqual(await editRoom(first.deps, submitting), {
+    outcome: 'missing',
+  });
+  assert.deepEqual(first.events, ['read 0']);
+  // The row disappears after a lost write (e.g. expiry cleanup).
+  const later = edit([row(closing(), 1), null], [false], [true]);
+  assert.deepEqual(await editRoom(later.deps, deleting), {
+    outcome: 'missing',
+  });
+  assert.deepEqual(later.events, ['read 0', 'remove v1', 'holds', 'read 1']);
+});
+
+void test('넓힌 루프: skipUnchanged에서 내용이 같으면 쓰지 않고 이미 정리됨(참조 없음)이다', async () => {
+  const same = edit([row(closing(), 1)], [true], [true]);
+  assert.deepEqual(await editRoom(same.deps, keeping), {
+    outcome: 'unchanged',
+  });
+  assert.deepEqual(same.events, ['read 0']);
+  // Control: without skipUnchanged the same content is still written, as
+  // saveRoomAction always does.
+  const written = edit([row(closing(), 1)], [true]);
+  const result = await editRoom(written.deps, {
+    ...keeping,
+    skipUnchanged: false,
+  });
+  assert.equal(result.outcome, 'saved');
+  assert.deepEqual(writesOf(written.events), ['update v1']);
+  // Control: skipUnchanged with a real change writes.
+  const changed = edit([row(closing(), 1)], [true]);
+  const saved = await editRoom(changed.deps, {
+    ...submitting,
+    skipUnchanged: true,
+  });
+  assert.equal(saved.outcome === 'saved' && saved.room.stage, 'date');
+  assert.equal(changed.scheduled.length, 1);
+});
+
+void test('넓힌 루프: skipUnchanged는 키 순서만 다른 같은 방을 쓰지 않고 배열 순서가 다르면 쓴다', async () => {
+  // Same fields and values, keys assembled in another order (top level and
+  // inside `responses`).
+  const reordered = (current: Room): Room => {
+    const { id, responses, ...rest } = current;
+    const { other, ...more } = responses;
+    return { ...rest, responses: { other, ...more }, id };
+  };
+  const same = edit([row(closing(), 1)], [true], [true]);
+  assert.deepEqual(
+    await editRoom(same.deps, { ...keeping, apply: reordered }),
+    { outcome: 'unchanged' },
+  );
+  assert.deepEqual(same.events, ['read 0']);
+  assert.equal(same.scheduled.length, 0);
+  // Array order is content: a reordered member list is written.
+  const members = edit([row(closing(), 1)], [true], [true]);
+  const result = await editRoom(members.deps, {
+    ...keeping,
+    apply: (current) => ({
+      ...current,
+      members: [...current.members].reverse(),
+    }),
+  });
+  assert.equal(result.outcome, 'saved');
+  assert.deepEqual(writesOf(members.events), ['update v1']);
+  // Control: without skipUnchanged the reordered room is written, as a
+  // regular action always writes.
+  const plain = edit([row(closing(), 1)], [true], [true]);
+  const written = await editRoom(plain.deps, {
+    actor: 'friend',
+    apply: reordered,
+  });
+  assert.equal(written.outcome, 'saved');
+  assert.deepEqual(writesOf(plain.events), ['update v1']);
+});
+
+void test('넓힌 루프: 쓰기 0행 뒤 조건이 거짓이면 다시 읽지 않고 계정 없음이며 알리지 않는다', async () => {
+  const updating = edit(
+    [row(closing(), 1), row(closing(), 2)],
+    [false],
+    [false],
+  );
+  assert.deepEqual(await editRoom(updating.deps, submitting), {
+    outcome: 'conditionFailed',
+  });
+  assert.deepEqual(updating.events, ['read 0', 'update v1', 'holds']);
+  const removing = edit(
+    [row(closing(), 1), row(closing(), 2)],
+    [false],
+    [false],
+  );
+  assert.deepEqual(await editRoom(removing.deps, deleting), {
+    outcome: 'conditionFailed',
+  });
+  assert.deepEqual(removing.events, ['read 0', 'remove v1', 'holds']);
+  for (const run of [updating, removing]) {
+    assert.equal(run.scheduled.length, 0);
+    assert.equal(run.dispatched.length, 0);
+  }
+});
+
+void test('넓힌 루프: 최초 시도 포함 8회 모두 0행이고 조건이 참이면 충돌 소진이다', async () => {
+  const rows = Array.from({ length: 9 }, (_, index) => row(closing(), index));
+  const lost = Array.from({ length: 9 }, () => false);
+  const exhausted = edit(
+    rows,
+    lost,
+    Array.from({ length: 9 }, () => true),
+  );
+  assert.deepEqual(await editRoom(exhausted.deps, submitting), {
+    outcome: 'exhausted',
+  });
+  assert.equal(writesOf(exhausted.events).length, 8);
+  assert.equal(exhausted.events.filter((event) => event === 'holds').length, 8);
+  assert.equal(exhausted.scheduled.length, 0);
+  // Without a write condition a zero-row write is a lost version race.
+  const plain = edit(rows, lost);
+  assert.deepEqual(await editRoom(plain.deps, deleting), {
+    outcome: 'exhausted',
+  });
+  assert.deepEqual(
+    plain.events.filter((event) => event === 'holds'),
+    [],
+  );
+  assert.equal(writesOf(plain.events).length, 8);
+  // The eighth zero-row write still checks the condition.
+  const lastFalse = edit(rows, lost, [
+    ...Array.from({ length: 7 }, () => true),
+    false,
+  ]);
+  assert.deepEqual(await editRoom(lastFalse.deps, submitting), {
+    outcome: 'conditionFailed',
+  });
+  assert.equal(writesOf(lastFalse.events).length, 8);
+});
+
+void test('넓힌 루프: 적용 함수의 예외는 그대로 나오고 쓰지 않는다', async () => {
+  const failing = edit([row(room({ stage: 'final' }), 1)], [true], [true]);
+  await assert.rejects(
+    editRoom(failing.deps, submitting),
+    /^Error: 지금은 이 작업을 할 수 없어요.$/,
+  );
+  assert.deepEqual(failing.events, ['read 0']);
+  // Deleting needs `remove`; without it nothing is written.
+  const run = loop([row(closing(), 1)], [true]);
+  await assert.rejects(
+    editRoom(run.deps, deleting),
+    /^Error: This edit cannot delete a room.$/,
+  );
+  assert.deepEqual(run.events, ['read 0']);
 });
 
 // ----------------------------------------------------- dispatch on SQLite
