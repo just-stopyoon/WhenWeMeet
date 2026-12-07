@@ -96,7 +96,7 @@ test.describe('Web Push 구독 저장', () => {
     const signup = async (): Promise<[Session, string]> => {
       const request = await open();
       const name = `push${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-      const pin = String(1000 + Math.floor(Math.random() * 9000));
+      const pin = '4397';
       const response = await request.post('/api/meeting', {
         data: {
           type: 'signup',
