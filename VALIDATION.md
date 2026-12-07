@@ -1,5 +1,52 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-08 CI 실패 산출물과 시험 PIN 정리(#38)
+
+이슈 #38. 코드 커밋은 `e7269c1`이고, macOS·Node·Playwright 1.63.0 로컬 테스트 서버(`127.0.0.1:4317`, 실행별 임시 D1)에서 확인했습니다. 수정 전 기준은 `517a465`의 임시 워크트리입니다. 작업 기록은 `.utmp/ticket-38-summary.md`(커밋하지 않음)에 있습니다.
+
+### 바꾼 것
+
+- 실행 중 PIN을 만들던 시험 다섯 곳을 시험 파일의 고정 상수로 바꿨습니다(`tests/support/fixtures.ts`, `tests/e2e/signup.spec.ts`, `tests/e2e/push-ui.spec.ts`, `tests/api/push.spec.ts`, `tests/api/push-dispatch.spec.ts`). 값은 서로 다르고, 기존 시험의 4자리 리터럴 21개와 `0000`과 겹치지 않습니다. 단언·시험 이름과 로그인 시도 수는 그대로입니다.
+- `.github/workflows/test.yml`의 실패 업로드에서 HTML 보고서를 뺐습니다(최상위 `playwright-report/` 줄 삭제, `!test-artifacts/*/playwright-report/` 추가). `if: failure()`·`retention-days: 7`·`if-no-files-found: ignore`는 그대로입니다.
+- #36 절 "기존 결함(범위 밖)"의 생성 PIN이 `Fill` 제목에 남던 문제는 이 변경으로 해결됐습니다(아래 성공 실행 점검).
+
+### 검사와 결과
+
+| 검사 | 결과 |
+| --- | --- |
+| 전체 검증(깨끗한 `e7269c1`) | `VERIFY result=PASS scope=all checks=3 failed=0`. typecheck·lint:all·test:all 종료 0, 단위 460/460, Playwright `main` 363/363·`account-delete` 11/11(#36 기준과 같음). 로그 `.utmp/ticket-38/verify/20261208T021811-778d5b968df2/` |
+| 완료 조건 1 생성식 검색(이슈 명령 그대로) | 종료 0. 수정 전 트리에서는 1 |
+| 완료 조건 2 업로드 단계 구조 | 통과. 수정 전 트리에서는 두 항목 실패 |
+| 성공 실행 HTML 보고서(같은 VERIFY 실행, 두 묶음) | PIN 칸 `Fill` 제목 152건 모두 호출자 시험 파일의 소스 상수(fixture 소비자는 fixture 상수 포함), 소스 밖 0. 수정 전 성공 실행에서는 같은 점검이 생성 PIN 10건을 찾았습니다 |
+| 실패 산출물(실패 1건 주입 두 경로, 수정 전·후 각각) | 아래 |
+
+### 실패 1건 주입 실행(로컬, 완료 조건 3)
+
+- 두 경로에 실패를 한 건씩 넣어 `test:all`을 돌렸습니다. 하나는 `tests/api/auth.spec.ts`의 첫 시험 마지막 단언(api)이고, 다른 하나는 `tests/e2e/room-entry.spec.ts:197`(chromium-360만)입니다. 수정 전(`517a465`)과 수정 후(`e7269c1` 위) 모두 종료 1, 지정 시험 1건만 실패, `main` 362 통과, 단위 460, `account-delete` 11, 두 묶음 끝까지 실행이었습니다. 각 변형을 되돌린 뒤 diff는 0(수정 후는 구현 diff와 같음)입니다.
+- 업로드 대상(숨김 파일 제외. `actions/upload-artifact@v4`의 `include-hidden-files` 기본값 `false`라 `.last-run.json` 2개는 원래 올라가지 않음):
+
+| 실행 | 기존 path | 새 path | 새 path의 HTML 보고서 | 새 path의 실패 trace |
+| --- | --- | --- | --- | --- |
+| 수정 전 성공 | 20 | 12 | 0 | 0 |
+| auth 실패 | 42 | 14 | 0 | 1 |
+| room 실패(360) | 44 | 15 | 0 | 1 |
+
+- 기존 path는 한 묶음만 실패해도 성공한 다른 묶음의 HTML 보고서까지 올렸습니다. 새 path에는 묶음별 `results.json`·`server.log`·`server.json`과 실패 시험의 `test-results/`(trace·스크린숏·error-context)가 남습니다.
+- 요청 본문: `playwright.request.newContext`(fixture 가입 3건과 시험 안 로그인)와 `context.request` 로그인의 본문이 모두 trace의 액션 인자와 본문 리소스에 PIN과 함께 기록됩니다. 같은 room trace에는 `Fill` 제목·fill 인자·DOM 입력값에도 PIN이 있습니다. 수정 전에는 이 위치들(auth 8곳, room 7곳)이 생성 PIN이었습니다. 수정 후에는 같은 위치가 같은 수로 있고 값은 모두 fixture 상수이며, 다른 민감 위치의 생성 값은 0입니다. `results.json`·`server.log`·`error-context.md`에서는 일치가 없었습니다. 값은 기록하지 않았습니다.
+- 세션 쿠키: 두 실패 trace의 요청 `Cookie`와 응답 `Set-Cookie` 헤더(`.trace`·`.network`)에 임시 로컬 계정의 `wwm_session` 쿠키가 기록됩니다(검수 확인, 값 미기록). 실행이 끝나면 임시 D1과 함께 사라지는 세션입니다. 이 이슈에서는 처리를 바꾸지 않았습니다.
+
+### 처음 함께 주입한 실행과 로그인 시도 한도
+
+- 처음에는 두 실패를 한 실행에 함께 넣었습니다. 그 실행은 `main` 349 통과·14 실패였습니다. 지정 밖 12건이 chromium-430에서 실패했는데, 응답은 모두 `시도가 너무 많아요. 15분 후 다시 시도해 주세요.`(`lib/account-store.ts`의 시도 제한, 고유 trace 12개)였습니다. 그래서 위의 단독 실행 두 번으로 나눴습니다.
+- Playwright는 시험이 실패하면 워커를 다시 띄웁니다. 실패한 시험이 `accounts` fixture를 쓰는 워커에 있고 같은 프로젝트의 뒤 시험이 `accounts`를 다시 쓰면, 공용 계정 3개를 다시 가입합니다. 이 실행의 워커 기록은 지정 실패 뒤 api 1회·360 1회 재시작과 그 뒤 첫 `accounts` 시험 통과입니다.
+- 계산(요청 직접 계수 아님): 기준 46회에 3회씩 두 번을 더하면 52회로 한도 50을 넘습니다. 거절된 430 화면 로그인은 51번째로 계산됩니다. 실패 1건이면 49회입니다. 그래서 `main` 묶음의 `accounts` 사용 워커에서 실패가 두 건 이상이면 뒤 시험이 시도 한도로 함께 실패할 수 있습니다.
+
+### 미검증
+
+- 원격: PR CI `Tests / test`는 아직 확인하지 않았습니다. 실패 업로드는 CI가 실패해야만 생기므로 원격에서는 확인하지 않고 위 로컬 점검으로 대신합니다.
+- 스크린숏·screencast 픽셀에 PIN이 보이는지는 검사하지 않았습니다. 산출물 점검은 정규식 위치 기반입니다(`Fill` 제목, 본문의 `pin` 키, value 키).
+- `README.md`의 CI 실패 자료 설명(HTML 보고서 제외, `npx playwright show-trace` 안내)은 이번 범위 밖이라 후속 제안으로 남깁니다.
+
 ## 2026-12-07 회원 탈퇴 최종 리뷰 반영과 #36 검증 모음
 
 ### 최종 리뷰 반영(기준 `f077836`)
