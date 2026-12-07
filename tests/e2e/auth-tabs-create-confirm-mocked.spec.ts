@@ -1,24 +1,49 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { Room } from '../../lib/meeting';
 
 // #39, mocked: every /api/meeting request is answered here and never reaches
 // the test server, so the shared login/sign-up attempt budget does not grow.
-// displayPin is a screen value, not an account credential; it is typed one key
-// at a time so no step title carries the whole value (#36 PIN rule).
+// displayPin is a static screen value, not an account credential. Test 1 sends
+// it in a mocked login POST body, so a kept trace or HTML report carries it in
+// that body and in input values (static fixture exception, #39 decision). It is
+// typed one key at a time so no step title carries the whole value.
 const displayPin = '2580';
 const failure = '확인용 실패';
 
-async function mockMeeting(page: Page, user: string) {
+async function mockMeeting(page: Page, user: string, rooms: Room[] = []) {
   const posts: Record<string, unknown>[] = [];
+  let snapshot = { user, rooms };
+  let holdNext = false;
+  let release = () => {};
   await page.route('**/api/meeting', async (route) => {
     if (route.request().method() === 'GET') {
-      await route.fulfill({ json: { user, rooms: [] } });
+      await route.fulfill({ json: snapshot });
       return;
     }
     posts.push(route.request().postDataJSON());
+    if (holdNext) {
+      holdNext = false;
+      await new Promise<void>((resolve) => (release = resolve));
+    }
     await route.fulfill({ status: 400, json: { error: failure } });
   });
-  return posts;
+  return {
+    posts,
+    setRooms: (next: Room[]) => (snapshot = { user, rooms: next }),
+    // The next POST waits for release().
+    hold: () => (holdNext = true),
+    release: () => release(),
+  };
 }
+
+// Two animation frames: a render that a key press scheduled has committed.
+const settle = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
 
 async function typePin(pin: Locator) {
   for (const key of displayPin) await pin.press(key);
@@ -54,10 +79,13 @@ async function expectSelected(page: Page, signup: boolean) {
 test('로그인·회원가입 탭은 선택과 닉네임 칸을 바꾸고 아이디·닉네임만 남긴다', async ({
   page,
 }) => {
-  const posts = await mockMeeting(page, '');
+  const { posts } = await mockMeeting(page, '');
   await page.goto('/');
   const { loginTab, signupTab, id, nick, pin, toggle } = loginScreen(page);
   await expect(page.getByRole('tab')).toHaveCount(2);
+  await expect(page.getByRole('tablist')).toHaveAccessibleName(
+    '로그인 또는 회원가입',
+  );
   await expectSelected(page, false);
 
   await id.fill('tab-user');
@@ -65,7 +93,7 @@ test('로그인·회원가입 탭은 선택과 닉네임 칸을 바꾸고 아이
   await toggle.click();
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page.locator('main .error')).toHaveText(failure);
-  expect(posts).toHaveLength(1);
+  expect(posts.length).toBe(1);
 
   await signupTab.click();
   await expectSelected(page, true);
@@ -90,7 +118,7 @@ test('로그인·회원가입 탭은 선택과 닉네임 칸을 바꾸고 아이
   await signupTab.click();
   await expectSelected(page, true);
   await expect(nick).toHaveValue('탭 닉네임');
-  expect(posts).toHaveLength(1);
+  expect(posts.length).toBe(1);
 });
 
 test('탭 목록에서 좌우 화살표로 다른 탭으로 옮기며 선택한다', async ({
@@ -173,7 +201,8 @@ test('모임 만들기는 확인 시트를 거쳐 요청하고 취소하면 입�
   page,
 }) => {
   await page.clock.setFixedTime(new Date('2026-12-08T03:00:00.000Z'));
-  const posts = await mockMeeting(page, '방장');
+  const mock = await mockMeeting(page, '방장');
+  const { posts } = mock;
   await openCreate(page);
   const title = page.getByLabel('모임 이름', { exact: true });
   const cta = page.getByRole('button', { name: '모임 만들기', exact: true });
@@ -226,10 +255,29 @@ test('모임 만들기는 확인 시트를 거쳐 요청하고 취소하면 입�
     });
   }
 
+  // Q7: the sheet closes before the answer; while it is pending the CTA has
+  // focus and a key press does not reopen the sheet.
   await open();
+  mock.hold();
   await dialog.getByRole('button', { name: '이대로 만들기' }).click();
+  await expect.poll(() => posts.length).toBe(1);
   await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.app-shell')).toHaveAttribute('aria-busy', 'true');
+  await expect(cta).toBeFocused();
+  for (const key of ['Enter', 'Space']) {
+    await page.keyboard.press(key);
+    await settle(page);
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(posts).toHaveLength(1);
+  mock.release();
   await expect(page.locator('main .error')).toHaveText(failure);
+  await expect(page.locator('output.toast')).toHaveText(failure);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.app-shell')).toHaveAttribute(
+    'aria-busy',
+    'false',
+  );
   expect(posts).toEqual([
     {
       type: 'create',
@@ -245,7 +293,8 @@ test('모임 만들기는 확인 시트를 거쳐 요청하고 취소하면 입�
 test('모임 이름이 비면 확인 시트 없이 폼 아래에 오류를 보인다', async ({
   page,
 }) => {
-  const posts = await mockMeeting(page, '방장');
+  const mock = await mockMeeting(page, '방장');
+  const { posts } = mock;
   await openCreate(page);
   await page.getByRole('button', { name: '모임 만들기', exact: true }).click();
   await expect(page.locator('main .error')).toHaveText(
@@ -253,4 +302,69 @@ test('모임 이름이 비면 확인 시트 없이 폼 아래에 오류를 보�
   );
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(posts).toHaveLength(0);
+});
+
+test('지난 모임의 폴링 변화는 모임 만들기 확인 시트를 닫지 않는다', async ({
+  page,
+}) => {
+  const frozen = '2026-12-08T03:00:00.000Z';
+  await page.clock.install({ time: new Date(Date.parse(frozen) - 1000) });
+  await page.clock.pauseAt(new Date(frozen));
+  const room: Room = {
+    id: 'confirm-poll-room',
+    code: 'CONFIRMPOLL1',
+    title: '지난번 모임',
+    start: '2026-12-08',
+    end: '2026-12-21',
+    size: 2,
+    mode: 'all',
+    host: '방장',
+    members: ['방장', '친구'],
+    responses: { 방장: ['2026-12-09|점심'], 친구: ['2026-12-09|점심'] },
+    stage: 'region',
+    regions: ['연남', '문래'],
+    votes: {},
+    round: 1,
+    regionRevision: 1,
+    attendees: ['방장', '친구'],
+    date: '2026-12-09|점심',
+    confirmations: {},
+    links: [],
+    emails: {},
+  };
+  const mock = await mockMeeting(page, '방장', [room]);
+  await page.goto('/');
+  await page.getByRole('button', { name: /지난번 모임/ }).click();
+  await expect(page.locator('header b')).toHaveText('지난번 모임');
+  await page.getByRole('button', { name: '내 모임으로', exact: true }).click();
+  await page
+    .getByRole('button', { name: '새 모임 만들기', exact: true })
+    .click();
+  await page.getByLabel('모임 이름', { exact: true }).fill('새 모임');
+  await page.getByRole('button', { name: '모임 만들기', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toHaveAccessibleName('이대로 모임을 만들까요?');
+
+  const poll = async (rooms: Room[]) => {
+    mock.setRooms(rooms);
+    const received = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/meeting') &&
+        response.request().method() === 'GET',
+    );
+    await page.clock.runFor(4000);
+    expect((await received).status()).toBe(200);
+    await page.clock.runFor(32);
+  };
+  for (const [label, rooms] of [
+    ['변화 없음', [room]],
+    ['regionRevision 1 → 2', [{ ...room, regionRevision: 2 }]],
+    ['목록에서 빠짐', []],
+  ] as const)
+    await test.step(label, async () => {
+      await poll([...rooms]);
+      await expect(dialog).toHaveCount(1);
+      await expect(dialog.locator('dd').first()).toHaveText('새 모임');
+    });
+  expect(mock.posts).toHaveLength(0);
 });

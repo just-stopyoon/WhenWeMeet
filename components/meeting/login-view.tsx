@@ -67,6 +67,7 @@ export function LoginView({
         <div
           className={'auth-tabs' + (signup ? ' is-signup' : '')}
           role="tablist"
+          aria-label="로그인 또는 회원가입"
         >
           <span className="auth-tab-pill" aria-hidden />
           {tab(false)}
