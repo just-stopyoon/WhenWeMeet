@@ -14,7 +14,12 @@ import {
   Check,
   MoreHorizontal,
 } from 'lucide-react';
-import { addDays, memberLabel, type Room } from '../lib/meeting';
+import {
+  addDays,
+  memberLabel,
+  type Room,
+  type TimeOfDay,
+} from '../lib/meeting';
 import {
   dateCandidateView,
   reconcileRegionVoteDraft,
@@ -91,6 +96,7 @@ export default function Home() {
     [end, setEnd] = useState(addDays(today, 13)),
     [size, setSize] = useState(5),
     [mode, setMode] = useState<'all' | 'most'>('all'),
+    [times, setTimes] = useState<TimeOfDay[]>(['점심', '저녁']),
     [code, setCode] = useState('');
   const [chosen, setChosen] = useState(today),
     [month, setMonth] = useState(today.slice(0, 7)),
@@ -426,7 +432,7 @@ export default function Home() {
       setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
     }
   }
-  const createDraft = { title: name.trim(), start, end, size, mode };
+  const createDraft = { title: name.trim(), start, end, size, mode, times };
   // Q8: the server's own check first; only a valid draft opens the 확인 sheet.
   function confirmCreate() {
     // The CTA keeps focus while the create request runs; keys must not reopen.
@@ -767,6 +773,7 @@ export default function Home() {
             end={end}
             size={size}
             mode={mode}
+            times={times}
             today={today}
             error={error}
             onNameChange={setName}
@@ -774,6 +781,7 @@ export default function Home() {
             onEndChange={setEnd}
             onSizeChange={setSize}
             onModeChange={setMode}
+            onTimesChange={setTimes}
             onSubmit={confirmCreate}
           />
         )}

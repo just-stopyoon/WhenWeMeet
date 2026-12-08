@@ -1,4 +1,4 @@
-import { daysBetween, tallyRegion, type Room } from './meeting';
+import { daysBetween, roomTimes, tallyRegion, type Room } from './meeting';
 import {
   addLinkError,
   addRegionError,
@@ -63,13 +63,13 @@ export function applyAction(
   switch (a.type) {
     case 'schedule': {
       requireThat(r.stage === 'schedule');
-      const valid = daysBetween(r.start, r.end).flatMap((d) => [
-        d + '|점심',
-        d + '|저녁',
-      ]);
+      const times = roomTimes(r);
+      const valid = daysBetween(r.start, r.end).flatMap((d) =>
+        times.map((t) => d + '|' + t),
+      );
       requireThat(
         Array.isArray(a.slots) &&
-          a.slots.length <= 62 &&
+          a.slots.length <= valid.length &&
           a.slots.every((s) => valid.includes(s)),
       );
       r.responses[user] = [...new Set(a.slots as string[])];
@@ -83,12 +83,13 @@ export function applyAction(
     case 'date': {
       host();
       requireThat(r.stage === 'date');
-      requireThat(
-        typeof a.slot === 'string' &&
-          /^\d{4}-\d{2}-\d{2}\|(점심|저녁)$/.test(a.slot),
-      );
-      const slot = a.slot as string,
+      const slot = typeof a.slot === 'string' ? a.slot : '',
         date = slot.split('|')[0];
+      // Only this room's times (a room saved without times: lunch·dinner).
+      requireThat(
+        /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+          roomTimes(r).some((t) => slot === `${date}|${t}`),
+      );
       requireThat(isSelectableDate(r, date, today));
       const attendees = r.members.filter((m) => r.responses[m]?.includes(slot));
       requireThat(a.manual === true || attendees.length >= 2);

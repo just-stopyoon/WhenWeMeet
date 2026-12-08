@@ -1,15 +1,14 @@
+import { CheckCheck, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
-  Check,
-  CheckCheck,
-  ChevronLeft,
-  ChevronRight,
-  Moon,
-  Sun,
-} from 'lucide-react';
-import { iso, labelDate, memberLabel, type Room } from '../../lib/meeting';
+  iso,
+  labelDate,
+  memberLabel,
+  roomTimes,
+  type Room,
+} from '../../lib/meeting';
 import { isSelectableDate } from '../../lib/room-rules';
 import type { OpenSheet } from './types';
-import { AvatarStack, CTA, Heading } from './ui';
+import { AvatarStack, CTA, Heading, TimeButton } from './ui';
 
 type ScheduleViewProps = {
   room: Room;
@@ -42,6 +41,7 @@ export function ScheduleView({
   onSubmit,
   onOpenSheet,
 }: ScheduleViewProps) {
+  const times = roomTimes(room);
   return (
     <>
       <main>
@@ -54,7 +54,7 @@ export function ScheduleView({
           desc={
             showScheduleResults
               ? '제출된 일정의 중간 결과예요. 날짜를 눌러 확인해 보세요.'
-              : '가능한 날짜의 점심·저녁을 골라 주세요.'
+              : `가능한 날짜의 ${times.join('·')}을 골라 주세요.`
           }
         />
         <button
@@ -121,7 +121,7 @@ export function ScheduleView({
               (_, i) => {
                 const date = month + '-' + String(i + 1).padStart(2, '0'),
                   slots = selected.filter((s) => s.startsWith(date));
-                const counts = ['점심', '저녁'].map(
+                const counts = times.map(
                   (s) =>
                     room.members.filter((m) =>
                       room.responses[m]?.includes(date + '|' + s),
@@ -159,7 +159,7 @@ export function ScheduleView({
                     onClick={() => onChosenChange(date)}
                     aria-label={
                       showScheduleResults
-                        ? `${labelDate(date)}, 점심 ${counts[0]}명, 저녁 ${counts[1]}명 가능`
+                        ? `${labelDate(date)}, ${times.map((t, timeIndex) => `${t} ${counts[timeIndex]}명`).join(', ')} 가능`
                         : `${labelDate(date)} 선택`
                     }
                     aria-pressed={chosen === date}
@@ -169,7 +169,7 @@ export function ScheduleView({
                       <span className="heat-count">{available}명</span>
                     ) : (
                       <div className="dots">
-                        {['점심', '저녁'].map((s) => (
+                        {times.map((s) => (
                           <i
                             key={s}
                             className={
@@ -189,7 +189,8 @@ export function ScheduleView({
         {showScheduleResults && (
           <>
             <p className="helper">
-              점심·저녁 중 더 많은 인원이 가능한 시간대를 기준으로 표시해요.
+              {times.length > 1 &&
+                `${times.join('·')} 중 더 많은 인원이 가능한 시간대를 기준으로 표시해요. `}
               진할수록 많은 친구가 가능해요. (최대 {room.size}명)
             </p>
             <section
@@ -197,7 +198,7 @@ export function ScheduleView({
               aria-label="선택한 날짜의 중간 결과"
             >
               <h3>{labelDate(chosen)}</h3>
-              {['점심', '저녁'].map((slot) => {
+              {times.map((slot) => {
                 const people = room.members.filter((m) =>
                   room.responses[m]?.includes(chosen + '|' + slot),
                 );
@@ -225,18 +226,18 @@ export function ScheduleView({
             <div className="slot-panel">
               <div className="section-head">
                 <h3>{labelDate(chosen)}</h3>
-                <span>복수 선택 가능</span>
+                {times.length > 1 && <span>복수 선택 가능</span>}
               </div>
               <div className="slot-buttons">
-                {['점심', '저녁'].map((s, i) => {
+                {times.map((s) => {
                   const key = chosen + '|' + s,
                     yes = selected.includes(key);
                   return (
-                    <button
+                    <TimeButton
                       key={s}
+                      time={s}
+                      pressed={yes}
                       disabled={!isSelectableDate(room, chosen, today)}
-                      aria-pressed={yes}
-                      className={yes ? 'active' : ''}
                       onClick={() =>
                         onSelectedChange(
                           yes
@@ -244,13 +245,7 @@ export function ScheduleView({
                             : [...selected, key],
                         )
                       }
-                    >
-                      {i === 0 ? <Sun size={23} /> : <Moon size={23} />}
-                      <b>{s}</b>
-                      <span className="slot-check">
-                        {yes && <Check size={13} />}
-                      </span>
-                    </button>
+                    />
                   );
                 })}
               </div>

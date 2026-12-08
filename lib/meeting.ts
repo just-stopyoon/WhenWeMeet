@@ -12,6 +12,8 @@ export const REGIONS = [
   '연남',
 ];
 export type Account = { name: string; hash: string };
+export const TIMES = ['아침', '점심', '저녁'] as const;
+export type TimeOfDay = (typeof TIMES)[number];
 export type Room = {
   id: string;
   code: string;
@@ -20,6 +22,8 @@ export type Room = {
   end: string;
   size: number;
   mode: 'all' | 'most';
+  // Missing on rooms created before time-of-day choice: read through roomTimes().
+  times?: TimeOfDay[];
   host: string;
   members: string[];
   // Membership and permissions use account IDs; nicknames are display-only.
@@ -53,6 +57,19 @@ export type Room = {
   emails: Record<string, string>;
   demo?: boolean;
 };
+// Stored rows are JSON: a damaged or empty times value falls back to lunch·dinner.
+export function roomTimes({ times }: { times?: unknown }): TimeOfDay[] {
+  const valid = Array.isArray(times)
+    ? TIMES.filter((t) => times.includes(t))
+    : [];
+  return valid.length ? valid : ['점심', '저녁'];
+}
+// A request's or stored row's times: 1–3 known names, no repeats (any order).
+export const isTimes = (value: unknown): value is TimeOfDay[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((t) => TIMES.some((known) => known === t)) &&
+  new Set(value).size === value.length;
 export const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const memberName = (room: Room, id: string) =>
@@ -93,6 +110,7 @@ export function newRoom(
   size: number,
   mode: 'all' | 'most',
   id: string,
+  times: readonly TimeOfDay[] = ['점심', '저녁'],
 ): Room {
   return {
     id,
@@ -102,6 +120,7 @@ export function newRoom(
     end,
     size,
     mode,
+    times: TIMES.filter((t) => times.includes(t)),
     host: user,
     members: [user],
     responses: {},
@@ -136,19 +155,17 @@ export function seedRoom(today: string): Room {
     demo: true,
   };
 }
+// Slots are generated day by day in TIMES order, so a stable sort keeps date → time.
 export function aggregate(r: Room) {
+  const times = roomTimes(r);
   return daysBetween(r.start, r.end)
-    .flatMap((day) => [day + '|점심', day + '|저녁'])
+    .flatMap((day) => times.map((t) => day + '|' + t))
     .map((slot) => ({
       slot,
       count: r.members.filter((m) => r.responses[m]?.includes(slot)).length,
     }))
     .filter((c) => (r.mode === 'all' ? c.count === r.size : c.count >= 2))
-    .sort(
-      (a, b) =>
-        (r.mode === 'most' ? b.count - a.count : 0) ||
-        a.slot.localeCompare(b.slot),
-    );
+    .sort((a, b) => (r.mode === 'most' ? b.count - a.count : 0));
 }
 export function tallyRegion(r: Room): Room {
   if (!r.attendees.length || !r.attendees.every((m) => r.votes[m])) return r;

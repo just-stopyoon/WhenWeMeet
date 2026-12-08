@@ -720,12 +720,17 @@ input[type='date']:focus {
   display: flex;
   gap: 10px;
 }
+/* 칸 안은 [아이콘 · 체크 / 이름](#42 R6). 칸 수 1–3과 관계없이 같은 모양. */
 .slot-buttons button {
-  display: flex;
-  gap: 9px;
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: space-between;
   align-items: center;
+  row-gap: 4px;
   flex: 1;
-  padding: 16px 12px;
+  min-width: 0;
+  padding: 12px;
+  text-align: left;
   border-radius: 14px;
   background: #f7f8fa;
   border: 1.5px solid transparent;
@@ -734,18 +739,23 @@ input[type='date']:focus {
 .slot-buttons button > svg {
   color: #a1aebb;
 }
-.slot-buttons button:first-child > svg {
+.slot-buttons button[data-time='아침'] > svg,
+.slot-buttons button[data-time='점심'] > svg {
   color: #e3ad32;
 }
 .slot-buttons button.active {
   background: #f0f7ff;
   border-color: var(--blue);
 }
+.slot-buttons button > b {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  white-space: nowrap;
+}
 .slot-buttons button.active > b {
   color: var(--blue);
 }
 .slot-check {
-  margin-left: auto;
   border: 1.5px solid #d1d6db;
   border-radius: 50%;
   width: 18px;
@@ -919,6 +929,7 @@ input[type='date']:focus {
 }
 .candidate-slots {
   display: flex;
+  flex-wrap: wrap;
   gap: 9px;
   margin-top: 10px;
 }
@@ -1028,6 +1039,16 @@ input[type='date']:focus {
   margin-top: 15px;
 }
 .two-buttons button {
+  font-size: 13px;
+}
+/* 방장의 수동 날짜 선택: 모임의 시간대 수만큼 세로로 쌓는다(#42 R11). */
+.manual-date-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 15px;
+}
+.manual-date-buttons button {
   font-size: 13px;
 }
 .tie-options {
@@ -1463,6 +1484,14 @@ input[type='date']:focus {
     padding-left: 18px;
     padding-right: 18px;
   }
+  /* 세 칸이 150% 확대(CSS 폭 240)에서도 아이콘 23·체크 18을 한 줄에 두도록(#42 기본값 14). */
+  .slot-buttons {
+    gap: 8px;
+  }
+  .slot-buttons button {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
   .heading h1 {
     font-size: 25px;
   }
@@ -1635,6 +1664,14 @@ textarea::placeholder {
   font-size: 12px;
   font-weight: 500;
   color: #df4242;
+}
+/* 모임 만들기의 시간대 버튼: 입력칸과 같은 간격, .field 글자색을 물려받지 않음(#42). */
+.field .slot-buttons {
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  color: var(--text);
 }
 /* 모임 만들기 확인 시트의 요약(#39 2-C). */
 .create-summary {

@@ -1,4 +1,4 @@
-import type { Room } from './meeting';
+import type { Room, TimeOfDay } from './meeting';
 
 // Contracts for requests produced by this app. HTTP input still needs the
 // server's runtime checks; these types do not validate received JSON.
@@ -14,6 +14,7 @@ export type MeetingRequest =
       end: string;
       size: number;
       mode: Room['mode'];
+      times?: readonly TimeOfDay[];
     }
   | { type: 'join'; code: string }
   | { type: 'schedule'; roomId: string; slots: readonly string[] }

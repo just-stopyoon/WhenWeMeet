@@ -5,7 +5,7 @@ import {
   type APIRequestContext,
   type APIResponse,
 } from '@playwright/test';
-import { addDays, daysBetween, type Room } from '../../lib/meeting';
+import { addDays, daysBetween, roomTimes, type Room } from '../../lib/meeting';
 import type {
   MeetingError,
   MeetingRequest,
@@ -25,7 +25,7 @@ export type TestAccount = {
 };
 export type Accounts = [TestAccount, TestAccount, TestAccount];
 export type CreateRoomOptions = Partial<
-  Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode'>
+  Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode' | 'times'>
 >;
 
 export const today = () =>
@@ -37,11 +37,10 @@ export const today = () =>
   }).format(new Date());
 export const uniqueTitle = (prefix: string) =>
   `${prefix.slice(0, 44)} ${randomUUID().slice(0, 8)}`;
-export const slotsFor = (room: Pick<Room, 'start' | 'end'>) =>
-  daysBetween(room.start, room.end).flatMap((date) => [
-    `${date}|점심`,
-    `${date}|저녁`,
-  ]);
+export const slotsFor = (room: Pick<Room, 'start' | 'end' | 'times'>) =>
+  daysBetween(room.start, room.end).flatMap((date) =>
+    roomTimes(room).map((time) => `${date}|${time}`),
+  );
 
 export const test = base.extend<object, { accounts: Accounts }>({
   accounts: [
