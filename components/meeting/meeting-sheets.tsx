@@ -9,7 +9,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { labelDate, memberLabel, type Room } from '../../lib/meeting';
+import {
+  labelDate,
+  memberLabel,
+  roomTimes,
+  type Room,
+} from '../../lib/meeting';
 import type { PushState } from '../../lib/push-registration';
 import type { OpenSheet, Sheet, View } from './types';
 import { Avatar } from './ui';
@@ -201,7 +206,7 @@ function AttendeesSheet({ room, chosen }: { room: Room; chosen: string }) {
   return (
     <>
       <h2 id="sheet-title">{labelDate(chosen)} 가능한 친구</h2>
-      {['점심', '저녁'].map((slot) => (
+      {roomTimes(room).map((slot) => (
         <div className="attendee-row" key={slot}>
           <b>{slot}</b>
           <p>

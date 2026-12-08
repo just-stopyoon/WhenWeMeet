@@ -6,7 +6,13 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
-import { iso, labelDate, memberLabel, type Room } from '../../lib/meeting';
+import {
+  iso,
+  labelDate,
+  memberLabel,
+  roomTimes,
+  type Room,
+} from '../../lib/meeting';
 import { isSelectableDate } from '../../lib/room-rules';
 import type { OpenSheet } from './types';
 import { AvatarStack, CTA, Heading } from './ui';
@@ -121,7 +127,7 @@ export function ScheduleView({
               (_, i) => {
                 const date = month + '-' + String(i + 1).padStart(2, '0'),
                   slots = selected.filter((s) => s.startsWith(date));
-                const counts = ['점심', '저녁'].map(
+                const counts = roomTimes(room).map(
                   (s) =>
                     room.members.filter((m) =>
                       room.responses[m]?.includes(date + '|' + s),
@@ -169,7 +175,7 @@ export function ScheduleView({
                       <span className="heat-count">{available}명</span>
                     ) : (
                       <div className="dots">
-                        {['점심', '저녁'].map((s) => (
+                        {roomTimes(room).map((s) => (
                           <i
                             key={s}
                             className={
@@ -197,7 +203,7 @@ export function ScheduleView({
               aria-label="선택한 날짜의 중간 결과"
             >
               <h3>{labelDate(chosen)}</h3>
-              {['점심', '저녁'].map((slot) => {
+              {roomTimes(room).map((slot) => {
                 const people = room.members.filter((m) =>
                   room.responses[m]?.includes(chosen + '|' + slot),
                 );
@@ -228,7 +234,7 @@ export function ScheduleView({
                 <span>복수 선택 가능</span>
               </div>
               <div className="slot-buttons">
-                {['점심', '저녁'].map((s, i) => {
+                {roomTimes(room).map((s, i) => {
                   const key = chosen + '|' + s,
                     yes = selected.includes(key);
                   return (

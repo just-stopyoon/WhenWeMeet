@@ -1,4 +1,4 @@
-import { daysBetween, tallyRegion, type Room } from './meeting';
+import { daysBetween, roomTimes, tallyRegion, type Room } from './meeting';
 import {
   addLinkError,
   addRegionError,
@@ -63,10 +63,10 @@ export function applyAction(
   switch (a.type) {
     case 'schedule': {
       requireThat(r.stage === 'schedule');
-      const valid = daysBetween(r.start, r.end).flatMap((d) => [
-        d + '|점심',
-        d + '|저녁',
-      ]);
+      const times = roomTimes(r);
+      const valid = daysBetween(r.start, r.end).flatMap((d) =>
+        times.map((t) => d + '|' + t),
+      );
       requireThat(
         Array.isArray(a.slots) &&
           a.slots.length <= 62 &&

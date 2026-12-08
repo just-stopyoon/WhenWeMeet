@@ -1,5 +1,5 @@
 import { CalendarDays, ChevronRight } from 'lucide-react';
-import { labelDate, type Room } from '../../lib/meeting';
+import { labelDate, roomTimes, type Room } from '../../lib/meeting';
 import type { dateCandidateView } from '../../lib/meeting-view';
 import { isSelectableDate } from '../../lib/room-rules';
 import { AvailabilityHelp, Heading } from './ui';
@@ -98,7 +98,7 @@ export function DateView({
             onChange={(e) => onCustomDateChange(e.target.value)}
           />
           <div className="two-buttons">
-            {['점심', '저녁'].map((s) => (
+            {roomTimes(room).map((s) => (
               <button
                 className="secondary"
                 disabled={

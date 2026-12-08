@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CircleHelp } from 'lucide-react';
-import { labelDate, memberLabel, type Room } from '../../lib/meeting';
+import {
+  labelDate,
+  memberLabel,
+  roomTimes,
+  type Room,
+} from '../../lib/meeting';
 
 export function Avatar({ name, index = 0 }: { name: string; index?: number }) {
   return <span className={'avatar c' + (index % 5)}>{name[0]}</span>;
@@ -42,7 +47,7 @@ export function AvailabilityHelp({ room, date }: { room: Room; date: string }) {
           className="availability-bubble"
           aria-label="시간대별 가능한 친구"
         >
-          {['점심', '저녁'].map((slot) => {
+          {roomTimes(room).map((slot) => {
             const people = room.members.filter((member) =>
               room.responses[member]?.includes(date + '|' + slot),
             );
