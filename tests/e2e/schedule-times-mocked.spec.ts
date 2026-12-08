@@ -84,7 +84,7 @@ async function expectTimeLayout(page: Page, row = '.slot-panel .slot-buttons') {
           rect.right -
           parseFloat(style.borderRightWidth) -
           parseFloat(style.paddingRight),
-        button: node.getBoundingClientRect().toJSON() as DOMRect,
+        button: rect.toJSON() as DOMRect,
         icon: box('svg'),
         check: box('.slot-check'),
         name: box('b'),
@@ -93,6 +93,10 @@ async function expectTimeLayout(page: Page, row = '.slot-panel .slot-buttons') {
     }),
   );
   expect(new Set(buttons.map((b) => b.button.top)).size).toBe(1);
+  for (let i = 1; i < buttons.length; i++)
+    expect(buttons[i].button.left).toBeGreaterThanOrEqual(
+      buttons[i - 1].button.right,
+    );
   for (const { button, contentRight, icon, check, name, font } of buttons) {
     expect(button.height).toBeLessThanOrEqual(85);
     expect(
@@ -101,8 +105,8 @@ async function expectTimeLayout(page: Page, row = '.slot-panel .slot-buttons') {
     expect(icon.right).toBeLessThanOrEqual(check.left);
     expect(check.right).toBeLessThanOrEqual(contentRight + 0.5);
     expect(name.right).toBeLessThanOrEqual(contentRight + 0.5);
-    expect(check.width).toBeCloseTo(18, 0);
-    expect(check.height).toBeCloseTo(18, 0);
+    expect(check.width).toBeCloseTo(18, 1);
+    expect(check.height).toBeCloseTo(18, 1);
     expect(name.top).toBeGreaterThanOrEqual(icon.bottom - 0.5);
     expect(name.height).toBeLessThan(font * 2);
   }
@@ -167,6 +171,17 @@ for (const times of cases) {
     await expect(
       page.getByLabel('선택한 날짜의 중간 결과').locator('h4'),
     ).toHaveText(times.map((t) => `${t} · ${t === last ? 2 : 1}명 가능`));
+    // 가능한 친구 시트도 모임의 시간대 순서이고, Escape로 닫으면 연 버튼으로 돌아간다.
+    await page.getByRole('button', { name: '내 일정 수정하기' }).click();
+    const trigger = page.getByRole('button', {
+      name: '이 시간에 가능한 친구 보기',
+    });
+    await trigger.click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet.locator('.attendee-row > b')).toHaveText(times);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await expect(trigger).toBeFocused();
   });
 
   test(`${joined} 모임의 날짜 후보는 시간 순서 칩과 세로 수동 선택을 보여 준다`, async ({
@@ -184,15 +199,17 @@ for (const times of cases) {
     );
     const chips = page.locator('.candidate-slots button');
     await expect(chips).toHaveText(times.map((t) => `${t} 확정`));
-    await page
-      .getByRole('button', { name: `${labelDate(day)} 가능한 친구 보기` })
-      .click();
-    await expect(
-      page
-        .getByRole('region', { name: '시간대별 가능한 친구' })
-        .locator('strong'),
-    ).toHaveText(times.map((t) => `${t} · ${t === last ? 3 : 2}명 가능`));
+    const help = page.getByRole('button', {
+      name: `${labelDate(day)} 가능한 친구 보기`,
+    });
+    await help.click();
+    const bubble = page.getByRole('region', { name: '시간대별 가능한 친구' });
+    await expect(bubble.locator('strong')).toHaveText(
+      times.map((t) => `${t} · ${t === last ? 3 : 2}명 가능`),
+    );
     await page.keyboard.press('Escape');
+    await expect(bubble).toHaveCount(0);
+    await expect(help).toHaveAttribute('aria-expanded', 'false');
     await page.getByLabel('다른 날짜', { exact: true }).fill(day);
     const manual = page.locator('.manual-date-buttons button');
     await expect(manual).toHaveText(times.map((t) => `${t}으로 다시 확인`));
@@ -210,10 +227,22 @@ for (const times of cases) {
       const column = await page
         .locator('.date-candidate > div:nth-child(2)')
         .evaluate((node) => node.getBoundingClientRect().right);
-      for (const chip of await chips.evaluateAll((nodes) =>
-        nodes.map((node) => node.getBoundingClientRect().right),
-      ))
-        expect(chip).toBeLessThanOrEqual(column + 0.5);
+      const boxesOfChips = await chips.evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          box: node.getBoundingClientRect().toJSON() as DOMRect,
+          font: parseFloat(getComputedStyle(node).fontSize),
+        })),
+      );
+      for (const { box, font } of boxesOfChips) {
+        expect(box.right).toBeLessThanOrEqual(column + 0.5);
+        // 칩 글자가 꺾여 좁은 열에 억지로 들어가지 않고 한 줄이다(한 줄 34px, 두 줄로 꺾이면 52px).
+        expect(box.height).toBeLessThan(font * 4);
+      }
+      // 세 칩은 150% 확대(240·287)에서 한 줄에 다 못 들어가 다음 줄로 넘어간다.
+      if (times.length === 3 && size < width)
+        expect(
+          new Set(boxesOfChips.map(({ box }) => box.top)).size,
+        ).toBeGreaterThan(1);
       await noOverflow(page);
     }
   });

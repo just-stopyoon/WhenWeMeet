@@ -159,7 +159,7 @@ export function ScheduleView({
                     onClick={() => onChosenChange(date)}
                     aria-label={
                       showScheduleResults
-                        ? `${labelDate(date)}, ${times.map((t, i) => `${t} ${counts[i]}명`).join(', ')} 가능`
+                        ? `${labelDate(date)}, ${times.map((t, timeIndex) => `${t} ${counts[timeIndex]}명`).join(', ')} 가능`
                         : `${labelDate(date)} 선택`
                     }
                     aria-pressed={chosen === date}
