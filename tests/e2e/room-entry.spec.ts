@@ -121,7 +121,7 @@ test('로그인 전 /?room= 진입 뒤 그 모임에 없는 계정으로 회원�
   try {
     room = await createRoom(host, { title: uniqueTitle('알림 진입 가입') });
     await page.goto(`/?room=${room.id}`);
-    await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+    await page.getByRole('tab', { name: '회원가입' }).click();
     await page
       .getByPlaceholder('친구들이 알아볼 수 있는 이름')
       .fill('알림 진입');

@@ -397,6 +397,7 @@ async function createInUi(page: Page, title: string): Promise<Room> {
   await page.getByLabel('모임 이름', { exact: true }).fill(title);
   const created = waitPost(page, 'create');
   await page.getByRole('button', { name: '모임 만들기', exact: true }).click();
+  await page.getByRole('button', { name: '이대로 만들기' }).click();
   const response = await created;
   expect(response.status()).toBe(200);
   const { room } = (await response.json()) as { room: Room };

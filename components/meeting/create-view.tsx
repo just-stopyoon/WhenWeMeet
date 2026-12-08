@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react';
 import type { Room } from '../../lib/meeting';
 import { PERIOD_DAYS, ROOM_SIZE } from '../../lib/room-rules';
 import { CTA, Heading } from './ui';
@@ -17,6 +18,16 @@ type CreateViewProps = {
   onModeChange: (value: Room['mode']) => void;
   onSubmit: () => void;
 };
+
+// 만든 뒤 바꿀 수 없는 칸의 안내(#39 2-B).
+function LockedNote({ id, children }: { id?: string; children: string }) {
+  return (
+    <span className="locked-note" id={id}>
+      <Lock size={12} aria-hidden />
+      {children}
+    </span>
+  );
+}
 
 export function CreateView({
   name,
@@ -41,8 +52,14 @@ export function CreateView({
           title="만나고 싶은 친구들을\n한자리에 초대해요"
         />
         <label className="field">
-          모임 이름
+          {/* The note sits inside the label; aria-labelledby keeps the input's name exact. */}
+          <span id="create-title-label">모임 이름</span>
+          <LockedNote id="create-title-note">
+            만든 뒤에는 이름을 바꿀 수 없어요
+          </LockedNote>
           <input
+            aria-labelledby="create-title-label"
+            aria-describedby="create-title-note"
             value={name}
             maxLength={30}
             onChange={(e) => onNameChange(e.target.value)}
@@ -51,6 +68,7 @@ export function CreateView({
         </label>
         <div className="field">
           몇 명이 함께하나요?
+          <LockedNote>만든 뒤에는 인원수를 바꿀 수 없어요</LockedNote>
           <div className="stepper">
             <span>나를 포함해서</span>
             <button
@@ -69,10 +87,10 @@ export function CreateView({
               +
             </button>
           </div>
-          <small>만든 뒤에는 인원수를 바꿀 수 없어요.</small>
         </div>
         <div className="field">
           언제쯤 만날까요?
+          <LockedNote>만든 뒤에는 기간을 바꿀 수 없어요</LockedNote>
           <div className="date-inputs">
             <input
               aria-label="시작일"
@@ -94,6 +112,7 @@ export function CreateView({
         </div>
         <div className="field">
           날짜를 정하는 기준
+          <LockedNote>만든 뒤에는 기준을 바꿀 수 없어요</LockedNote>
           {(['all', 'most'] as const).map((m) => (
             <button
               key={m}

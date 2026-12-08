@@ -184,12 +184,10 @@ for (const signup of [false, true]) {
     await page.evaluate(() => window.history.replaceState(null, '', '/'));
     await page.getByRole('button', { name: '다시 연결하기' }).click();
     await expect(page.getByLabel('아이디', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
-    await page
-      .getByRole('button', { name: '이미 계정이 있어요 · 로그인' })
-      .click();
+    await page.getByRole('tab', { name: '회원가입' }).click();
+    await page.getByRole('tab', { name: '로그인' }).click();
     if (signup) {
-      await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+      await page.getByRole('tab', { name: '회원가입' }).click();
       await page
         .getByPlaceholder('친구들이 알아볼 수 있는 이름')
         .fill('내 이름');

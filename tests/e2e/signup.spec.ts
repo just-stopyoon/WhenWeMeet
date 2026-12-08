@@ -18,7 +18,7 @@ test('회원가입 항목과 로그인 항목을 구분하고 입력창 서체�
   await expect(
     page.getByPlaceholder('친구들이 알아볼 수 있는 이름'),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByRole('tab', { name: '회원가입' }).click();
   await page.getByLabel('아이디', { exact: true }).fill('my-id');
   await page.getByPlaceholder('친구들이 알아볼 수 있는 이름').fill('내 닉네임');
   await page.getByLabel('숫자 4자리 비밀번호', { exact: true }).fill('0123');
@@ -64,7 +64,7 @@ test('회원가입 뒤 로그아웃하면 로그인 탭과 빈 입력으로 돌�
   const pinField = page.getByLabel('숫자 4자리 비밀번호', { exact: true });
   const nickField = page.getByPlaceholder('친구들이 알아볼 수 있는 이름');
   await page.goto('/');
-  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByRole('tab', { name: '회원가입' }).click();
   await idField.fill(id);
   await nickField.fill(nickname);
   await pinField.fill(pin);
@@ -90,7 +90,7 @@ test('회원가입 뒤 로그아웃하면 로그인 탭과 빈 입력으로 돌�
     )
     .toEqual([true]);
   await expect(page.locator('main .error')).toHaveCount(0);
-  await page.getByRole('button', { name: '처음이에요 · 회원가입' }).click();
+  await page.getByRole('tab', { name: '회원가입' }).click();
   await expect(nickField).toHaveValue('');
 });
 
@@ -124,14 +124,10 @@ test('비밀번호 보기 토글은 두 탭에서 가림·보임을 바꾸고 �
     ).toHaveCount(1);
   };
   for (const signup of [false, true]) {
-    const switchName = signup
-      ? '이미 계정이 있어요 · 로그인'
-      : '처음이에요 · 회원가입';
+    const ctaName = signup ? '회원가입' : '로그인';
     if (signup) {
       await expectShown(true);
-      await page
-        .getByRole('button', { name: '처음이에요 · 회원가입', exact: true })
-        .click();
+      await page.getByRole('tab', { name: '회원가입', exact: true }).click();
       await expect(pin).toHaveValue('');
       await page
         .getByPlaceholder('친구들이 알아볼 수 있는 이름')
@@ -157,7 +153,7 @@ test('비밀번호 보기 토글은 두 탭에서 가림·보임을 바꾸고 �
     await expect(toggle).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(
-      page.getByRole('button', { name: switchName, exact: true }),
+      page.getByRole('button', { name: ctaName, exact: true }),
     ).toBeFocused();
 
     await pin.press('Enter');

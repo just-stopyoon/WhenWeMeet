@@ -23,6 +23,7 @@ import {
 } from '../lib/meeting-view';
 import {
   addRegionError,
+  createRoomError,
   isEnded,
   linkUrlError,
   regionVoteError,
@@ -344,9 +345,14 @@ export default function Home() {
   if (nextRegionDraft !== regionDraft) setRegionDraft(nextRegionDraft);
   if (roomContext !== previousRoomContext) {
     setPreviousRoomContext(roomContext);
-    // Only room sheets follow the room: 내 계정 and 회원 탈퇴 on the home screen
-    // keep their input when a list update drops the last opened room.
-    if (view === 'room' || (sheet !== 'settings' && sheet !== 'deleteAccount'))
+    // Only room sheets follow the room: 내 계정, 회원 탈퇴 and the 모임 만들기
+    // 확인 sheet keep their input when a list update changes the last opened room.
+    if (
+      view === 'room' ||
+      (sheet !== 'settings' &&
+        sheet !== 'deleteAccount' &&
+        sheet !== 'createConfirm')
+    )
       changeSheet(null);
     setCustomDate('');
     setExpandedDateContext('');
@@ -420,15 +426,26 @@ export default function Home() {
       setToast('종료되었거나 더 이상 참여 중인 모임이 아니에요.');
     }
   }
+  const createDraft = { title: name.trim(), start, end, size, mode };
+  // Q8: the server's own check first; only a valid draft opens the 확인 sheet.
+  function confirmCreate() {
+    // The CTA keeps focus while the create request runs; keys must not reopen.
+    if (busy) return;
+    const invalid = createRoomError(createDraft, today);
+    if (invalid) return setError(invalid);
+    // The create screen's only `.bottom-action` button is its CTA (shared CTA
+    // stays unchanged, so the trigger is found here).
+    setSheet(
+      'createConfirm',
+      appRef.current?.querySelector<HTMLButtonElement>(
+        '.bottom-action button',
+      ) ?? undefined,
+    );
+  }
   async function create() {
-    const data = await send({
-      type: 'create',
-      title: name.trim(),
-      start,
-      end,
-      size,
-      mode,
-    });
+    // Q7: the sheet closes first; a failure shows under the form.
+    setSheet(null);
+    const data = await send({ type: 'create', ...createDraft });
     if (data) {
       openRoom(data.room);
       setPushPromptRoom(data.room.id);
@@ -757,7 +774,7 @@ export default function Home() {
             onEndChange={setEnd}
             onSizeChange={setSize}
             onModeChange={setMode}
-            onSubmit={create}
+            onSubmit={confirmCreate}
           />
         )}
         {view === 'join' && (
@@ -897,6 +914,8 @@ export default function Home() {
           onPinVisibleChange={setSheetPinVisible}
           deleting={deleting}
           onDeleteAccount={submitDeleteAccount}
+          createDraft={createDraft}
+          onCreateConfirm={create}
         />
       </div>
     </>
