@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,15 +72,26 @@ const placeholdersIn = (entries: Entries) =>
     0,
   );
 
+const jsonl = (...rows: unknown[]) =>
+  Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+const png = Buffer.concat([
+  Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
+  Buffer.from([0, 255, 1, 254, 34, 92]),
+]);
+const webp = Buffer.concat([
+  Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ', 'latin1'),
+  Buffer.from([0, 255, 1, 254]),
+]);
+const tokenZip = (): Entries => [
+  ['1-trace.trace', jsonl({ type: 'log', message: `wwm_session=${token()}` })],
+];
+// File names left in a folder.
+const listing = (dir: string) => readdirSync(dir).sort();
+const asRoot = process.getuid?.() === 0;
+
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'redact-traces-'));
-  const [a, b] = [token(), token()];
-  const jsonl = (...rows: unknown[]) =>
-    Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
-  const png = Buffer.concat([
-    Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
-    Buffer.from([0, 255, 1, 254, 34, 92]),
-  ]);
+  const [a, b, c] = [token(), token(), token()];
   const withTokens: Entries = [
     [
       '1-trace.trace',
@@ -108,7 +122,13 @@ function fixture() {
       'resources/0123456789abcdef0123456789abcdef01234567.json',
       Buffer.from(JSON.stringify({ session: b })),
     ],
+    // Text that only starts like a RIFF image is still text: it gets masked.
+    [
+      'resources/1111111111111111111111111111111111111111',
+      Buffer.from(`RIFF not an image ${c}`),
+    ],
     ['resources/fedcba9876543210fedcba9876543210fedcba98.png', png],
+    ['resources/2222222222222222222222222222222222222222.webp', webp],
   ];
   const clean: Entries = [
     ['1-trace.trace', jsonl({ type: 'log', message: 'no cookie here' })],
@@ -130,22 +150,46 @@ function fixture() {
   return {
     ...paths,
     entries: withTokens,
+    withTokensBytes: readFileSync(paths.withTokens),
     cleanBytes: readFileSync(paths.clean),
   };
 }
 
 const run = (root: string, ...args: string[]) =>
   python([script, ...args, 'test-artifacts', 'test-results'], root);
-
-void test('trace.zip의 세션 토큰을 같은 길이 자리표시자로 바꾸고 구조와 이미지 바이트를 지킨다', () => {
+const lines = (out: string) => out.trim().split('\n').filter(Boolean);
+const inTemp = (body: (f: ReturnType<typeof fixture>) => void) => () => {
   const f = fixture();
   try {
+    body(f);
+  } finally {
+    // Undo chmod so the folder can be removed.
+    for (const dir of [
+      join(f.root, 'test-results/b'),
+      join(f.root, 'test-artifacts/main/locked'),
+    ]) {
+      try {
+        chmodSync(dir, 0o755);
+      } catch {
+        // not made by this test
+      }
+    }
+    rmSync(f.root, { recursive: true, force: true });
+  }
+};
+
+void test(
+  'trace.zip의 세션 토큰을 같은 길이 자리표시자로 바꾸고 구조와 이미지 바이트를 지킨다',
+  inTemp((f) => {
     const original = f.entries;
-    assert.equal(tokensIn(original), 5);
+    // A file already using the old fixed temp name must stay as it was.
+    const decoy = join(dirname(f.withTokens), 'trace.zip.redacting');
+    writeFileSync(decoy, 'keep me');
+    assert.equal(tokensIn(original), 6);
     assert.equal(run(f.root).status, 0);
     const redacted = readZip(f.withTokens);
     assert.equal(tokensIn(redacted), 0);
-    assert.equal(placeholdersIn(redacted), 5);
+    assert.equal(placeholdersIn(redacted), 6);
     assert.deepEqual(
       redacted.map(([name]) => name),
       original.map(([name]) => name),
@@ -153,54 +197,75 @@ void test('trace.zip의 세션 토큰을 같은 길이 자리표시자로 바꾸
     redacted.forEach(([name, data], i) =>
       assert.equal(data.length, original[i][1].length, name),
     );
-    assert.deepEqual(redacted[3][1], original[3][1]);
+    assert.deepEqual(redacted[4][1], png);
+    assert.deepEqual(redacted[5][1], webp);
     for (const [name, data] of redacted.slice(0, 3)) {
       for (const line of data.toString('utf8').split('\n').filter(Boolean)) {
         assert.doesNotThrow(() => JSON.parse(line), name);
       }
     }
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
+    assert.equal(readFileSync(decoy, 'utf8'), 'keep me');
+    assert.deepEqual(listing(dirname(f.withTokens)), [
+      'trace.zip',
+      'trace.zip.redacting',
+    ]);
+  }),
+);
 
-void test('깨진 trace.zip만 지우고 한 줄 남기며 종료 코드는 0이고 토큰 없는 zip은 바이트 그대로다', () => {
-  const f = fixture();
-  try {
+void test(
+  '깨진 trace.zip만 지우고 한 줄 남기며 종료 코드는 0이고 토큰 없는 zip은 바이트 그대로다',
+  inTemp((f) => {
     const result = run(f.root);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trim().split('\n'), [
+    assert.deepEqual(lines(result.stdout), [
       'redact-traces: removed test-results/b/trace.zip (BadZipFile)',
     ]);
     assert.throws(() => readFileSync(f.broken), { code: 'ENOENT' });
     assert.deepEqual(readFileSync(f.clean), f.cleanBytes);
     assert.equal(tokensIn(readZip(f.withTokens)), 0);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
+  }),
+);
 
-void test('점검 모드는 토큰이 남으면 0이 아니고 가린 뒤에는 0이며 값을 출력하지 않는다', () => {
-  const f = fixture();
-  try {
+void test(
+  '점검 모드는 토큰이 남으면 0이 아니고 가린 뒤에는 0이며 값을 출력하지 않는다',
+  inTemp((f) => {
     rmSync(f.broken);
     const before = run(f.root, '--check');
     assert.equal(before.status, 1);
     assert.equal(
       before.stdout.trim(),
-      'redact-traces --check: files=2 trace_zips=2 tokens=5',
+      'redact-traces --check: files=2 trace_zips=2 unreadable=0 tokens=6',
     );
     assert.equal(run(f.root).status, 0);
     const after = run(f.root, '--check');
     assert.equal(after.status, 0);
     assert.equal(
       after.stdout.trim(),
-      'redact-traces --check: files=2 trace_zips=2 tokens=0',
+      'redact-traces --check: files=2 trace_zips=2 unreadable=0 tokens=0',
     );
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
+  }),
+);
+
+void test(
+  '점검 모드는 읽지 못한 trace.zip이 있으면 토큰 0이어도 0이 아니다',
+  inTemp((f) => {
+    assert.equal(run(f.root).status, 0);
+    writeFileSync(f.broken, Buffer.from('PK\x03\x04 broken', 'latin1'));
+    const mixed = run(f.root, '--check');
+    assert.equal(mixed.status, 1);
+    assert.equal(
+      mixed.stdout.trim(),
+      'redact-traces --check: files=3 trace_zips=2 unreadable=1 tokens=0',
+    );
+    rmSync(join(f.root, 'test-artifacts'), { recursive: true });
+    const alone = run(f.root, '--check');
+    assert.notEqual(alone.status, 0);
+    assert.equal(
+      alone.stdout.trim(),
+      'redact-traces --check: files=1 trace_zips=0 unreadable=1 tokens=0',
+    );
+  }),
+);
 
 void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 끝난다', () => {
   const root = mkdtempSync(join(tmpdir(), 'redact-traces-'));
@@ -219,9 +284,116 @@ void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 �
     assert.equal(result.status, 2);
     assert.equal(
       result.stdout.trim(),
-      'redact-traces --check: files=1 trace_zips=0 tokens=0',
+      'redact-traces --check: files=1 trace_zips=0 unreadable=0 tokens=0',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test(
+  '절대 경로로 넘긴 폴더도 상대 경로와 같은 업로드 대상을 센다',
+  inTemp((f) => {
+    rmSync(f.broken);
+    const report = join(f.root, 'test-artifacts/main/playwright-report');
+    mkdirSync(report);
+    writeFileSync(join(report, 'data.txt'), token());
+    const relative = run(f.root, '--check');
+    const absolute = python(
+      [
+        script,
+        '--check',
+        join(f.root, 'test-artifacts'),
+        join(f.root, 'test-results'),
+      ],
+      f.root,
+    );
+    assert.equal(
+      relative.stdout.trim(),
+      'redact-traces --check: files=2 trace_zips=2 unreadable=0 tokens=6',
+    );
+    assert.equal(absolute.stdout, relative.stdout);
+    assert.equal(absolute.status, relative.status);
+  }),
+);
+
+void test(
+  '빈 값·공백·없는 폴더·파일을 폴더로 주면 아무것도 바꾸지 않고 2로 끝난다',
+  inTemp((f) => {
+    writeFileSync(join(f.root, 'a-file'), 'x');
+    for (const bad of ['', '   ', 'typo-dir', 'a-file', '--other']) {
+      for (const mode of [[], ['--check']]) {
+        const result = python([script, ...mode, 'test-artifacts', bad], f.root);
+        assert.equal(
+          result.status,
+          2,
+          `${mode.join(' ')} ${JSON.stringify(bad)}`,
+        );
+        assert.equal(result.stdout, '');
+      }
+    }
+    assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
+    assert.equal(python([script], f.root).status, 2);
+    // Only the two artifact folders may be missing (no test-results in CI).
+    rmSync(join(f.root, 'test-results'), { recursive: true });
+    assert.equal(run(f.root).status, 0);
+    assert.equal(tokensIn(readZip(f.withTokens)), 0);
+  }),
+);
+
+void test(
+  '폴더 안에 링크가 있으면 아무것도 바꾸지 않고 1로 끝나 업로드를 막는다',
+  inTemp((f) => {
+    const outside = join(f.root, 'outside');
+    writeZip(join(outside, 'x/trace.zip'), tokenZip());
+    const outsideBytes = readFileSync(join(outside, 'x/trace.zip'));
+    symlinkSync(outside, join(f.root, 'test-artifacts/main/linked'));
+    const redact = run(f.root);
+    assert.equal(redact.status, 1);
+    assert.match(redact.stdout, /^redact-traces: upload set unsure \(link: /);
+    assert.equal(run(f.root, '--check').status, 1);
+    assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
+    assert.deepEqual(readFileSync(join(outside, 'x/trace.zip')), outsideBytes);
+    assert.ok(readFileSync(f.broken));
+    // A linked folder given as the root itself is refused before any walk.
+    symlinkSync(outside, join(f.root, 'linked-root'));
+    assert.equal(python([script, 'linked-root'], f.root).status, 2);
+  }),
+);
+
+void test(
+  '읽을 수 없는 폴더가 있으면 아무것도 바꾸지 않고 1로 끝난다',
+  { skip: asRoot },
+  inTemp((f) => {
+    const locked = join(f.root, 'test-artifacts/main/locked');
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    const redact = run(f.root);
+    assert.equal(redact.status, 1);
+    assert.match(
+      redact.stdout,
+      /^redact-traces: upload set unsure \(cannot list /,
+    );
+    assert.equal(run(f.root, '--check').status, 1);
+    assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
+    assert.ok(readFileSync(f.broken));
+  }),
+);
+
+void test(
+  '가리지 못한 trace를 지우지 못하면 나머지를 처리한 뒤 1로 끝난다',
+  { skip: asRoot },
+  inTemp((f) => {
+    // f.broken sits alone in a read-only folder: cannot write a temp file there
+    // nor delete it.
+    chmodSync(dirname(f.broken), 0o555);
+    const result = run(f.root);
+    assert.equal(result.status, 1);
+    assert.deepEqual(lines(result.stdout), [
+      'redact-traces: could not remove test-results/b/trace.zip (BadZipFile; PermissionError)',
+    ]);
+    assert.ok(readFileSync(f.broken));
+    assert.equal(tokensIn(readZip(f.withTokens)), 0);
+    assert.deepEqual(listing(dirname(f.broken)), ['trace.zip']);
+  }),
+);
