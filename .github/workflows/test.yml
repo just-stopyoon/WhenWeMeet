@@ -27,6 +27,11 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint:all
       - run: npm run test:all
+      # Traces keep the temporary test accounts' session cookies: mask them
+      # first. A trace that cannot be masked is deleted (one log line each).
+      - name: Redact session tokens in traces
+        if: failure()
+        run: python3 scripts/redact-traces.py test-artifacts test-results
       - name: Keep failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
