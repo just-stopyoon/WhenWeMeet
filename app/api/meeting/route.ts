@@ -10,7 +10,7 @@ import {
   sessionUser,
   signUp,
 } from '../../../lib/account-store';
-import { newRoom } from '../../../lib/meeting';
+import { newRoom, type TimeOfDay } from '../../../lib/meeting';
 import type {
   MeetingError,
   MeetingResponse,
@@ -189,9 +189,9 @@ export async function POST(req: Request) {
       });
     }
     if (a.type === 'create') {
-      const { title, start, end, size, mode } = a;
+      const { title, start, end, size, mode, times } = a;
       const error = createRoomError(
-        { title, start, end, size, mode },
+        { title, start, end, size, mode, times },
         koreanToday(),
       );
       if (error) throw new Error(error);
@@ -203,6 +203,7 @@ export async function POST(req: Request) {
         size as number,
         mode as 'all' | 'most',
         crypto.randomUUID(),
+        times as TimeOfDay[] | undefined,
       );
       r.code = crypto
         .randomUUID()

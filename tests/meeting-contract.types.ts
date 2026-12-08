@@ -17,6 +17,15 @@ type RequestOf<Type extends MeetingRequest['type']> = Extract<
   { type: Type }
 >;
 
+type CreateWith<Extra> = {
+  type: 'create';
+  title: string;
+  start: string;
+  end: string;
+  size: number;
+  mode: 'all';
+} & Extra;
+
 export type RequestContractChecks = [
   Assert<
     Assignable<
@@ -104,6 +113,11 @@ export type RequestContractChecks = [
     >
   >,
   Assert<Assignable<RequestOf<'create'>, RoomRequest>>,
+  // Issue #42: times is optional and only takes the three time-of-day names.
+  Assert<Assignable<CreateWith<unknown>, MeetingRequest>>,
+  Assert<Assignable<CreateWith<{ times: ['아침', '저녁'] }>, MeetingRequest>>,
+  Assert<Not<Assignable<CreateWith<{ times: ['새벽'] }>, MeetingRequest>>>,
+  Assert<Not<Assignable<CreateWith<{ times: '아침' }>, MeetingRequest>>>,
   Assert<Assignable<RequestOf<'join'>, RoomRequest>>,
   Assert<Not<Assignable<RequestOf<'login'>, RoomRequest>>>,
   Assert<Not<Assignable<RequestOf<'logout'>, RoomRequest>>>,

@@ -1,4 +1,4 @@
-import type { Room } from './meeting';
+import { isTimes, type Room } from './meeting';
 import type { MeetingSnapshot } from './meeting-contract';
 import { isEnded } from './room-rules';
 
@@ -45,7 +45,7 @@ export function isOpenableRoom(room: Room) {
   };
   const slot = (value: unknown) =>
     typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}\|(점심|저녁)$/.test(value) &&
+    /^\d{4}-\d{2}-\d{2}\|(아침|점심|저녁)$/.test(value) &&
     day(value.split('|')[0]);
   // The saving contract: absolute http(s) URLs (the cards parse them).
   const httpUrl = (value: unknown) => {
@@ -79,6 +79,7 @@ export function isOpenableRoom(room: Room) {
     typeof r.size === 'number' &&
     typeof r.round === 'number' &&
     (r.regionRevision === undefined || typeof r.regionRevision === 'number') &&
+    (r.times === undefined || isTimes(r.times)) &&
     strings(r.members) &&
     strings(r.attendees) &&
     strings(r.regions) &&

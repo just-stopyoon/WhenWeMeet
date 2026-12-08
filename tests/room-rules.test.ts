@@ -27,6 +27,7 @@ const emptyRegion = '지역을 입력해 주세요.';
 const duplicateRegion = '이미 있는 지역이에요.';
 const badLink = '올바른 http 또는 https 링크를 입력해 주세요.';
 const duplicateLink = '이미 추가한 링크예요.';
+const noTimes = '시간대를 하나 이상 골라 주세요.';
 
 function room(): Room {
   return {
@@ -236,6 +237,28 @@ const createCases: [string, Record<string, unknown>, string | undefined][] = [
   ['끝 형식 틀림', { end: '2099-3-16' }, badSettings],
   ['끝 숫자', { end: 20990316 }, badSettings],
   ['필드도 기간도 틀림', { size: 11, end: addDays(today, 40) }, badSettings],
+  ['시간대 없음', { times: undefined }, undefined],
+  ['시간대 아침', { times: ['아침'] }, undefined],
+  ['시간대 셋', { times: ['아침', '점심', '저녁'] }, undefined],
+  ['시간대 순서 섞임', { times: ['저녁', '아침'] }, undefined],
+  ['시간대 빈 배열', { times: [] }, noTimes],
+  ['시간대 새벽', { times: ['새벽'] }, badSettings],
+  ['시간대 중복', { times: ['아침', '아침'] }, badSettings],
+  ['시간대 넷', { times: ['아침', '점심', '저녁', '아침'] }, badSettings],
+  ['시간대 문자열', { times: '아침' }, badSettings],
+  ['시간대 숫자 배열', { times: [1] }, badSettings],
+  ['시간대 null', { times: null }, badSettings],
+  [
+    '기간 32일 + 시간대 빈 배열',
+    { end: addDays(today, 31), times: [] },
+    badPeriod,
+  ],
+  [
+    '기간 32일 + 시간대 새벽',
+    { end: addDays(today, 31), times: ['새벽'] },
+    badSettings,
+  ],
+  ['정원 11 + 시간대 빈 배열', { size: 11, times: [] }, badSettings],
 ];
 for (const [name, change, expected] of createCases)
   void test(`createRoomError: ${name}`, () => {

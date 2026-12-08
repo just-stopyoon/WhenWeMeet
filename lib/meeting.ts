@@ -64,6 +64,12 @@ export function roomTimes({ times }: { times?: unknown }): TimeOfDay[] {
     : [];
   return valid.length ? valid : ['점심', '저녁'];
 }
+// A request's or stored row's times: 1–3 known names, no repeats (any order).
+export const isTimes = (value: unknown): value is TimeOfDay[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((t) => TIMES.some((known) => known === t)) &&
+  new Set(value).size === value.length;
 export const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const memberName = (room: Room, id: string) =>
@@ -104,6 +110,7 @@ export function newRoom(
   size: number,
   mode: 'all' | 'most',
   id: string,
+  times: readonly TimeOfDay[] = ['점심', '저녁'],
 ): Room {
   return {
     id,
@@ -113,6 +120,7 @@ export function newRoom(
     end,
     size,
     mode,
+    times: TIMES.filter((t) => times.includes(t)),
     host: user,
     members: [user],
     responses: {},

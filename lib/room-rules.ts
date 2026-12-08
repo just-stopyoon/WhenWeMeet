@@ -2,7 +2,7 @@
 // every request again with the same functions. A failing check returns the
 // Korean message shown to the user, a passing one undefined. Rules take
 // `today` instead of reading the clock.
-import { addDays, daysBetween, type Room } from './meeting';
+import { addDays, daysBetween, isTimes, type Room } from './meeting';
 
 export const ROOM_SIZE = { min: 2, max: 10 };
 export const PERIOD_DAYS = { min: 7, max: 31 };
@@ -56,10 +56,12 @@ export function createRoomError(
     end: unknown;
     size: unknown;
     mode: unknown;
+    times?: unknown;
   },
   today: string,
 ) {
-  const { title, start, end, size, mode } = input;
+  const { title, start, end, size, mode, times } = input;
+  const noTimes = Array.isArray(times) && times.length === 0;
   const day = /^\d{4}-\d{2}-\d{2}$/;
   if (
     typeof title !== 'string' ||
@@ -73,12 +75,14 @@ export function createRoomError(
     !Number.isInteger(size) ||
     Number(size) < ROOM_SIZE.min ||
     Number(size) > ROOM_SIZE.max ||
-    !['all', 'most'].includes(mode as string)
+    !['all', 'most'].includes(mode as string) ||
+    (times !== undefined && !noTimes && !isTimes(times))
   )
     return '모임 설정을 확인해 주세요.';
   const count = daysBetween(start, end).length;
   if (count < PERIOD_DAYS.min || count > PERIOD_DAYS.max)
     return `기간은 ${PERIOD_DAYS.min}~${PERIOD_DAYS.max}일로 선택해 주세요.`;
+  if (noTimes) return '시간대를 하나 이상 골라 주세요.';
 }
 
 // Same order as the server checks always had: stage first, then the input (D11).

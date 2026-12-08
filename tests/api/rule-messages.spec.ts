@@ -54,6 +54,7 @@ function expectCreated(
     id: room.id,
     code: room.code,
     ...fields,
+    times: ['점심', '저녁'],
     host: host.name,
     members: [host.name],
     memberNames: { [host.name]: host.name },
