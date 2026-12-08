@@ -97,7 +97,7 @@ export function DateView({
             value={customDate}
             onChange={(e) => onCustomDateChange(e.target.value)}
           />
-          <div className="two-buttons">
+          <div className="manual-date-buttons">
             {roomTimes(room).map((s) => (
               <button
                 className="secondary"

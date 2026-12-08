@@ -54,7 +54,7 @@ export function ScheduleView({
           desc={
             showScheduleResults
               ? '제출된 일정의 중간 결과예요. 날짜를 눌러 확인해 보세요.'
-              : '가능한 날짜의 점심·저녁을 골라 주세요.'
+              : `가능한 날짜의 ${times.join('·')}을 골라 주세요.`
           }
         />
         <button
@@ -159,7 +159,7 @@ export function ScheduleView({
                     onClick={() => onChosenChange(date)}
                     aria-label={
                       showScheduleResults
-                        ? `${labelDate(date)}, 점심 ${counts[0]}명, 저녁 ${counts[1]}명 가능`
+                        ? `${labelDate(date)}, ${times.map((t, i) => `${t} ${counts[i]}명`).join(', ')} 가능`
                         : `${labelDate(date)} 선택`
                     }
                     aria-pressed={chosen === date}
@@ -189,7 +189,8 @@ export function ScheduleView({
         {showScheduleResults && (
           <>
             <p className="helper">
-              점심·저녁 중 더 많은 인원이 가능한 시간대를 기준으로 표시해요.
+              {times.length > 1 &&
+                `${times.join('·')} 중 더 많은 인원이 가능한 시간대를 기준으로 표시해요. `}
               진할수록 많은 친구가 가능해요. (최대 {room.size}명)
             </p>
             <section
@@ -225,7 +226,7 @@ export function ScheduleView({
             <div className="slot-panel">
               <div className="section-head">
                 <h3>{labelDate(chosen)}</h3>
-                <span>복수 선택 가능</span>
+                {times.length > 1 && <span>복수 선택 가능</span>}
               </div>
               <div className="slot-buttons">
                 {times.map((s) => {
