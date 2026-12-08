@@ -28,6 +28,7 @@ export function TimeButton({
   const Icon = timeIcons[time];
   return (
     <button
+      type="button"
       disabled={disabled}
       aria-pressed={pressed}
       className={pressed ? 'active' : ''}

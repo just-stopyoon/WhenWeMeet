@@ -1,5 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Room } from '../../lib/meeting';
+import type { MeetingRequest } from '../../lib/meeting-contract';
+
+type CreateRequest = Extract<MeetingRequest, { type: 'create' }>;
 
 // #42 만들기 화면의 시간대 항목. Every /api/meeting request is answered here,
 // so no sign-up or login is spent.
@@ -11,11 +14,15 @@ async function mockCreate(page: Page) {
       await route.fulfill({ json: { user: '방장', rooms } });
       return;
     }
-    const body = route.request().postDataJSON() as Room & { type: string };
+    const body = route.request().postDataJSON() as CreateRequest;
     posts.push(body);
-    const { type: _type, ...draft } = body;
     const room: Room = {
-      ...draft,
+      title: body.title,
+      start: body.start,
+      end: body.end,
+      size: body.size,
+      mode: body.mode,
+      times: body.times && [...body.times],
       id: 'times-room',
       code: 'TIMESROOM001',
       host: '방장',
@@ -105,6 +112,7 @@ test('시간대 항목은 기간 아래에서 점심·저녁이 켜진 채 시�
       field('날짜를 정하는 기준'),
     ];
   });
+  expect(order[0]).toBeGreaterThanOrEqual(0);
   expect(order[1]).toBe(order[0] + 1);
   expect(order[2]).toBe(order[1] + 1);
   for (const [name, icon] of [
@@ -115,6 +123,14 @@ test('시간대 항목은 기간 아래에서 점심·저녁이 켜진 채 시�
     await expect(of(name).locator('svg').first()).toHaveClass(
       new RegExp(`\\b${icon}\\b`),
     );
+  // 아침·점심 yellow, 저녁 gray (R10); the name does not take .field's gray.
+  for (const [name, color] of [
+    ['아침', 'rgb(227, 173, 50)'],
+    ['점심', 'rgb(227, 173, 50)'],
+    ['저녁', 'rgb(161, 174, 187)'],
+  ])
+    await expect(of(name).locator('svg').first()).toHaveCSS('color', color);
+  await expect(of('아침').locator('b')).toHaveCSS('color', 'rgb(25, 31, 40)');
   // Same part as the 일정 화면 buttons.
   await expect(group).toHaveClass(/\bslot-buttons\b/);
   await noOverflow(page);
@@ -133,8 +149,17 @@ test('고른 시간대는 시간 순서로 확인 시트와 만들기 요청에 
   await of('아침').click();
   await expectPressed(page, { 아침: true, 점심: true, 저녁: false });
 
-  await page.getByRole('button', { name: '모임 만들기', exact: true }).click();
+  const cta = page.getByRole('button', { name: '모임 만들기', exact: true });
   const dialog = page.getByRole('dialog');
+  // Escape closes the sheet; the choice stays and focus returns to the CTA.
+  await cta.click();
+  await expect(dialog).toHaveAccessibleName('이대로 모임을 만들까요?');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(cta).toBeFocused();
+  await expectPressed(page, { 아침: true, 점심: true, 저녁: false });
+
+  await cta.click();
   await expect(dialog).toHaveAccessibleName('이대로 모임을 만들까요?');
   await expect(dialog.locator('dt')).toHaveText([
     '모임 이름',
