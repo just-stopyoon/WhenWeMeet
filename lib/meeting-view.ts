@@ -1,4 +1,4 @@
-import { aggregate, TIMES, type Room, type TimeOfDay } from './meeting';
+import { aggregate, TIMES, type Room } from './meeting';
 import {
   isSelectableDate,
   regionVoteLimit,
@@ -11,7 +11,8 @@ export function dateCandidateView(room: Room, today: string, expanded = false) {
   );
   const dates = [...new Set(ranked.map(({ slot }) => slot.split('|')[0]))];
   // Dates keep the aggregate ranking; chips within one date are always in time order.
-  const time = (slot: string) => TIMES.indexOf(slot.split('|')[1] as TimeOfDay);
+  const time = (slot: string) =>
+    TIMES.findIndex((t) => t === slot.split('|')[1]);
   const slots = dates.flatMap((date) =>
     ranked
       .filter(({ slot }) => slot.startsWith(date + '|'))

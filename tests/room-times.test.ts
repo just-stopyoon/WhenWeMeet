@@ -103,3 +103,52 @@ void test('most 모임의 날짜 순서는 인원이 많은 날이 먼저다', (
   assert.deepEqual(view.dates, [NEXT, DAY]);
   assert.deepEqual(slotsOf(view.slots), [NEXT + '|저녁', DAY + '|아침']);
 });
+
+void test('roomTimes는 배열이 아니거나 유효한 시간대가 없으면 점심·저녁을 돌려준다', () => {
+  for (const times of [123, {}, '아침점심', [], ['새벽']])
+    assert.deepEqual(
+      roomTimes({ times }),
+      ['점심', '저녁'],
+      JSON.stringify(times),
+    );
+  assert.deepEqual(roomTimes({ times: ['새벽', '저녁'] }), ['저녁']);
+});
+
+void test('most 모임에서 인원이 같으면 날짜 → 시간 순서다', () => {
+  const sameDay = room('most', ['방장', '친구']);
+  const both = [DAY + '|저녁', DAY + '|점심'];
+  sameDay.responses = { 방장: both, 친구: both };
+  assert.deepEqual(slotsOf(aggregate(sameDay)), [DAY + '|점심', DAY + '|저녁']);
+
+  const twoDays = room('most', ['방장', '친구']);
+  const days = [NEXT + '|저녁', DAY + '|저녁'];
+  twoDays.responses = { 방장: days, 친구: days };
+  assert.deepEqual(slotsOf(aggregate(twoDays)), [
+    DAY + '|저녁',
+    NEXT + '|저녁',
+  ]);
+  assert.deepEqual(dateCandidateView(twoDays, DAY).dates, [DAY, NEXT]);
+});
+
+void test('세 시간대 most 모임: aggregate는 인원 우선, 칩은 아침 → 점심 → 저녁', () => {
+  const current = room(
+    'most',
+    ['방장', '친구', '친구2'],
+    ['아침', '점심', '저녁'],
+  );
+  current.responses = {
+    방장: [DAY + '|저녁', DAY + '|점심', DAY + '|아침'],
+    친구: [DAY + '|저녁', DAY + '|점심', DAY + '|아침'],
+    친구2: [DAY + '|저녁'],
+  };
+  assert.deepEqual(slotsOf(aggregate(current)), [
+    DAY + '|저녁',
+    DAY + '|아침',
+    DAY + '|점심',
+  ]);
+  assert.deepEqual(slotsOf(dateCandidateView(current, DAY).slots), [
+    DAY + '|아침',
+    DAY + '|점심',
+    DAY + '|저녁',
+  ]);
+});

@@ -57,8 +57,12 @@ export type Room = {
   emails: Record<string, string>;
   demo?: boolean;
 };
-export function roomTimes({ times }: Pick<Room, 'times'>): TimeOfDay[] {
-  return times ? TIMES.filter((t) => times.includes(t)) : ['점심', '저녁'];
+// Stored rows are JSON: a damaged or empty times value falls back to lunch·dinner.
+export function roomTimes({ times }: { times?: unknown }): TimeOfDay[] {
+  const valid = Array.isArray(times)
+    ? TIMES.filter((t) => times.includes(t))
+    : [];
+  return valid.length ? valid : ['점심', '저녁'];
 }
 export const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

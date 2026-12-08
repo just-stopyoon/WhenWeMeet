@@ -48,6 +48,7 @@ export function ScheduleView({
   onSubmit,
   onOpenSheet,
 }: ScheduleViewProps) {
+  const times = roomTimes(room);
   return (
     <>
       <main>
@@ -127,7 +128,7 @@ export function ScheduleView({
               (_, i) => {
                 const date = month + '-' + String(i + 1).padStart(2, '0'),
                   slots = selected.filter((s) => s.startsWith(date));
-                const counts = roomTimes(room).map(
+                const counts = times.map(
                   (s) =>
                     room.members.filter((m) =>
                       room.responses[m]?.includes(date + '|' + s),
@@ -175,7 +176,7 @@ export function ScheduleView({
                       <span className="heat-count">{available}명</span>
                     ) : (
                       <div className="dots">
-                        {roomTimes(room).map((s) => (
+                        {times.map((s) => (
                           <i
                             key={s}
                             className={
@@ -203,7 +204,7 @@ export function ScheduleView({
               aria-label="선택한 날짜의 중간 결과"
             >
               <h3>{labelDate(chosen)}</h3>
-              {roomTimes(room).map((slot) => {
+              {times.map((slot) => {
                 const people = room.members.filter((m) =>
                   room.responses[m]?.includes(chosen + '|' + slot),
                 );
@@ -234,7 +235,7 @@ export function ScheduleView({
                 <span>복수 선택 가능</span>
               </div>
               <div className="slot-buttons">
-                {roomTimes(room).map((s, i) => {
+                {times.map((s, i) => {
                   const key = chosen + '|' + s,
                     yes = selected.includes(key);
                   return (
