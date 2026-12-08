@@ -1,11 +1,4 @@
-import {
-  Check,
-  CheckCheck,
-  ChevronLeft,
-  ChevronRight,
-  Moon,
-  Sun,
-} from 'lucide-react';
+import { CheckCheck, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   iso,
   labelDate,
@@ -15,7 +8,7 @@ import {
 } from '../../lib/meeting';
 import { isSelectableDate } from '../../lib/room-rules';
 import type { OpenSheet } from './types';
-import { AvatarStack, CTA, Heading } from './ui';
+import { AvatarStack, CTA, Heading, TimeButton } from './ui';
 
 type ScheduleViewProps = {
   room: Room;
@@ -235,15 +228,15 @@ export function ScheduleView({
                 <span>복수 선택 가능</span>
               </div>
               <div className="slot-buttons">
-                {times.map((s, i) => {
+                {times.map((s) => {
                   const key = chosen + '|' + s,
                     yes = selected.includes(key);
                   return (
-                    <button
+                    <TimeButton
                       key={s}
+                      time={s}
+                      pressed={yes}
                       disabled={!isSelectableDate(room, chosen, today)}
-                      aria-pressed={yes}
-                      className={yes ? 'active' : ''}
                       onClick={() =>
                         onSelectedChange(
                           yes
@@ -251,13 +244,7 @@ export function ScheduleView({
                             : [...selected, key],
                         )
                       }
-                    >
-                      {i === 0 ? <Sun size={23} /> : <Moon size={23} />}
-                      <b>{s}</b>
-                      <span className="slot-check">
-                        {yes && <Check size={13} />}
-                      </span>
-                    </button>
+                    />
                   );
                 })}
               </div>

@@ -167,6 +167,7 @@ const locked = [
   '만든 뒤에는 이름을 바꿀 수 없어요',
   '만든 뒤에는 인원수를 바꿀 수 없어요',
   '만든 뒤에는 기간을 바꿀 수 없어요',
+  '만든 뒤에는 시간대를 바꿀 수 없어요',
   '만든 뒤에는 기준을 바꿀 수 없어요',
 ];
 
@@ -178,7 +179,7 @@ async function openCreate(page: Page) {
   await expect(page.getByLabel('모임 이름', { exact: true })).toBeVisible();
 }
 
-test('모임 만들기의 바꿀 수 없는 네 칸 아래에 빨간 안내가 있다', async ({
+test('모임 만들기의 바꿀 수 없는 다섯 칸 아래에 빨간 안내가 있다', async ({
   page,
 }) => {
   await mockMeeting(page, '방장');
@@ -222,12 +223,14 @@ test('모임 만들기는 확인 시트를 거쳐 요청하고 취소하면 입�
     '모임 이름',
     '인원',
     '기간',
+    '시간대',
     '날짜 기준',
   ]);
   await expect(dialog.locator('dd')).toHaveText([
     '확인 시트 모임',
     '나를 포함해 6명',
     '12월 8일 (화) – 12월 21일 (월)',
+    '점심·저녁',
     '가장 많이 모일 수 있는 날',
   ]);
   await expect(dialog).toContainText('만든 뒤에는 아래 항목을 바꿀 수 없어요.');
@@ -286,6 +289,7 @@ test('모임 만들기는 확인 시트를 거쳐 요청하고 취소하면 입�
       end: '2026-12-21',
       size: 6,
       mode: 'most',
+      times: ['점심', '저녁'],
     },
   ]);
 });

@@ -14,6 +14,7 @@ import {
   memberLabel,
   roomTimes,
   type Room,
+  type TimeOfDay,
 } from '../../lib/meeting';
 import type { PushState } from '../../lib/push-registration';
 import type { OpenSheet, Sheet, View } from './types';
@@ -54,7 +55,9 @@ type MeetingSheetsProps = {
   deleting: boolean;
   onDeleteAccount: () => void;
   // The 모임 만들기 확인 sheet (#39 2-C): what will be sent, and the send.
-  createDraft: Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode'>;
+  createDraft: Pick<Room, 'title' | 'start' | 'end' | 'size' | 'mode'> & {
+    times: TimeOfDay[];
+  };
   onCreateConfirm: () => void;
 };
 
@@ -105,7 +108,7 @@ function PushRow({
 
 // Before 모임 만들기 sends: the fields that cannot change afterwards (#39 2-C).
 function CreateConfirmSheet({
-  createDraft: { title, start, end, size, mode },
+  createDraft: { title, start, end, size, mode, times },
   onCreateConfirm,
   onOpenSheet,
 }: Pick<
@@ -116,6 +119,7 @@ function CreateConfirmSheet({
     ['모임 이름', title],
     ['인원', `나를 포함해 ${size}명`],
     ['기간', `${labelDate(start)} – ${labelDate(end)}`],
+    ['시간대', times.join('·')],
     [
       '날짜 기준',
       mode === 'all' ? '모두 가능한 날' : '가장 많이 모일 수 있는 날',

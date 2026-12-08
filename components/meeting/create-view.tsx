@@ -1,7 +1,7 @@
 import { Lock } from 'lucide-react';
-import type { Room } from '../../lib/meeting';
+import { TIMES, type Room, type TimeOfDay } from '../../lib/meeting';
 import { PERIOD_DAYS, ROOM_SIZE } from '../../lib/room-rules';
-import { CTA, Heading } from './ui';
+import { CTA, Heading, TimeButton } from './ui';
 
 type CreateViewProps = {
   name: string;
@@ -9,6 +9,7 @@ type CreateViewProps = {
   end: string;
   size: number;
   mode: Room['mode'];
+  times: TimeOfDay[];
   today: string;
   error: string;
   onNameChange: (value: string) => void;
@@ -16,6 +17,7 @@ type CreateViewProps = {
   onEndChange: (value: string) => void;
   onSizeChange: (value: number) => void;
   onModeChange: (value: Room['mode']) => void;
+  onTimesChange: (value: TimeOfDay[]) => void;
   onSubmit: () => void;
 };
 
@@ -35,6 +37,7 @@ export function CreateView({
   end,
   size,
   mode,
+  times,
   today,
   error,
   onNameChange,
@@ -42,6 +45,7 @@ export function CreateView({
   onEndChange,
   onSizeChange,
   onModeChange,
+  onTimesChange,
   onSubmit,
 }: CreateViewProps) {
   return (
@@ -109,6 +113,29 @@ export function CreateView({
             />
           </div>
           <small>{`시작일과 마지막 날을 포함해 ${PERIOD_DAYS.min}~${PERIOD_DAYS.max}일`}</small>
+        </div>
+        <div className="field">
+          <span id="create-times-label">어느 시간대에 만날까요?</span>
+          <LockedNote>만든 뒤에는 시간대를 바꿀 수 없어요</LockedNote>
+          {/* A fieldset is a role="group" without the explicit role. */}
+          <fieldset
+            className="slot-buttons"
+            aria-labelledby="create-times-label"
+          >
+            {TIMES.map((t) => (
+              <TimeButton
+                key={t}
+                time={t}
+                pressed={times.includes(t)}
+                // Rebuilt from TIMES so the state always reads 아침 → 저녁.
+                onClick={() =>
+                  onTimesChange(
+                    TIMES.filter((x) => (x === t) !== times.includes(x)),
+                  )
+                }
+              />
+            ))}
+          </fieldset>
         </div>
         <div className="field">
           날짜를 정하는 기준

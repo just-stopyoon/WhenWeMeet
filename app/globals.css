@@ -734,7 +734,8 @@ input[type='date']:focus {
 .slot-buttons button > svg {
   color: #a1aebb;
 }
-.slot-buttons button:first-child > svg {
+.slot-buttons button[data-time='아침'] > svg,
+.slot-buttons button[data-time='점심'] > svg {
   color: #e3ad32;
 }
 .slot-buttons button.active {
@@ -1635,6 +1636,14 @@ textarea::placeholder {
   font-size: 12px;
   font-weight: 500;
   color: #df4242;
+}
+/* 모임 만들기의 시간대 버튼: 입력칸과 같은 간격, .field 글자색을 물려받지 않음(#42). */
+.field .slot-buttons {
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  color: var(--text);
 }
 /* 모임 만들기 확인 시트의 요약(#39 2-C). */
 .create-summary {

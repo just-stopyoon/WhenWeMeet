@@ -1,14 +1,44 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { CircleHelp } from 'lucide-react';
+import { Check, CircleHelp, Moon, Sun, Sunrise } from 'lucide-react';
 import {
   labelDate,
   memberLabel,
   roomTimes,
   type Room,
+  type TimeOfDay,
 } from '../../lib/meeting';
 
 export function Avatar({ name, index = 0 }: { name: string; index?: number }) {
   return <span className={'avatar c' + (index % 5)}>{name[0]}</span>;
+}
+const timeIcons = { 아침: Sunrise, 점심: Sun, 저녁: Moon };
+// One time-of-day toggle, shared by the 만들기 and 일정 screens (#42 R5).
+// Lives inside a `.slot-buttons` row.
+export function TimeButton({
+  time,
+  pressed,
+  disabled,
+  onClick,
+}: {
+  time: TimeOfDay;
+  pressed: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  const Icon = timeIcons[time];
+  return (
+    <button
+      disabled={disabled}
+      aria-pressed={pressed}
+      className={pressed ? 'active' : ''}
+      data-time={time}
+      onClick={onClick}
+    >
+      <Icon size={23} />
+      <b>{time}</b>
+      <span className="slot-check">{pressed && <Check size={13} />}</span>
+    </button>
+  );
 }
 export function AvailabilityHelp({ room, date }: { room: Room; date: string }) {
   const [open, setOpen] = useState(false);

@@ -25,6 +25,7 @@ test('생성 화면을 나갔다 돌아와도 작성값을 유지하고 그 값�
     end: addDays(start, 8),
     size: 3,
     mode: 'most',
+    times: ['점심', '저녁'],
   } satisfies MeetingRequest;
   let room: Room | undefined;
   try {
