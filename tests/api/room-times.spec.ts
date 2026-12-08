@@ -135,14 +135,17 @@ test('times가 지워진 저장 행(실제 로컬 D1)은 점심·저녁 모임�
   room = await action(b, { type: 'schedule', roomId: room.id, slots: [lunch] });
   expect(room.stage).toBe('date');
 
+  // manual skips the attendee count, so only the time check can refuse this.
   await expectError(
     await postAction(a, {
       type: 'date',
       roomId: room.id,
       slot: `${start}|아침`,
+      manual: true,
     }),
     400,
   );
+  expect((await getRoom(a, room.id)).stage).toBe('date');
   room = await action(a, { type: 'date', roomId: room.id, slot: lunch });
   expect(room.stage).toBe('region');
   expect([...room.attendees].sort()).toEqual([a.name, b.name].sort());

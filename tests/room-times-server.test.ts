@@ -10,7 +10,7 @@ import {
 } from '../lib/meeting';
 import { pushNotices } from '../lib/push-notices';
 import { applyAction } from '../lib/room-actions';
-import { isOpenableRoom } from '../lib/room-entry';
+import { decideEntry, isOpenableRoom } from '../lib/room-entry';
 import { expiresOn, isEnded } from '../lib/room-rules';
 
 // Issue #42 ticket 02: the server keeps the room's times and accepts only them.
@@ -201,6 +201,11 @@ void test('isOpenableRoom은 아침 약속일과 형식에 맞는 times만 연�
   assert.equal(isOpenableRoom(finalRoom()), true);
   assert.equal(isOpenableRoom(finalRoom({ times: undefined })), true);
   assert.equal(isOpenableRoom(finalRoom({ times: ['아침'] })), true);
+  assert.equal(isOpenableRoom(finalRoom({ times: ['저녁', '아침'] })), true);
+  const withoutKey = finalRoom();
+  delete withoutKey.times;
+  assert.equal('times' in withoutKey, false);
+  assert.equal(isOpenableRoom(withoutKey), true);
   assert.equal(
     isOpenableRoom(finalRoom({ times: ['아침', '점심', '저녁'] })),
     true,
@@ -220,6 +225,18 @@ void test('isOpenableRoom은 아침 약속일과 형식에 맞는 times만 연�
       JSON.stringify(times),
     );
   assert.equal(isOpenableRoom(finalRoom({ date: '2099-01-05|새벽' })), false);
+});
+
+void test('/?room= 진입은 아침 확정 모임을 열고 times가 손상된 모임은 열지 않는다 (E12)', () => {
+  const entry = (room: Room) =>
+    decideEntry(
+      { user: '방장', nickname: '방장', rooms: [room] },
+      'room-times',
+      '2026-12-08',
+    );
+  const open = finalRoom();
+  assert.deepEqual(entry(open), { open });
+  assert.deepEqual(entry(finalRoom({ times: ['새벽'] })), { gone: true });
 });
 
 void test('아침으로 날짜를 정하면 알림 본문에 "… 아침"이 들어간다', () => {
