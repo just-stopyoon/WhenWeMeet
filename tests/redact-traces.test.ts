@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,12 +12,22 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 // Compiled into a temp folder by scripts/test.mjs, so find the script from the cwd.
 const script = resolve('scripts/redact-traces.py');
+// The script only handles test-artifacts/ and test-results/ beside its own
+// scripts/ folder, so each case copies it into a fake repo. The fake repos stay
+// inside this worktree, in the ignored test-results/.
+const fakeRepo = () => {
+  mkdirSync(resolve('test-results'), { recursive: true });
+  const root = mkdtempSync(join(resolve('test-results'), 'redact-traces-'));
+  mkdirSync(join(root, 'scripts'));
+  copyFileSync(script, join(root, 'scripts/redact-traces.py'));
+  return root;
+};
+const scriptIn = (root: string) => join(root, 'scripts/redact-traces.py');
 const TOKEN =
   /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 const PLACEHOLDER = 'REDACTED_SESSION_TOKEN'.padEnd(72, '_');
@@ -90,7 +101,7 @@ const listing = (dir: string) => readdirSync(dir).sort();
 const asRoot = process.getuid?.() === 0;
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'redact-traces-'));
+  const root = fakeRepo();
   const [a, b, c] = [token(), token(), token()];
   const withTokens: Entries = [
     [
@@ -156,7 +167,7 @@ function fixture() {
 }
 
 const run = (root: string, ...args: string[]) =>
-  python([script, ...args, 'test-artifacts', 'test-results'], root);
+  python([scriptIn(root), ...args], root);
 const lines = (out: string) => out.trim().split('\n').filter(Boolean);
 const inTemp = (body: (f: ReturnType<typeof fixture>) => void) => () => {
   const f = fixture();
@@ -258,8 +269,9 @@ void test(
       'redact-traces --check: files=3 trace_zips=2 unreadable=1 tokens=0',
     );
     rmSync(join(f.root, 'test-artifacts'), { recursive: true });
+    // No readable trace.zip comes first: 2, not 1.
     const alone = run(f.root, '--check');
-    assert.notEqual(alone.status, 0);
+    assert.equal(alone.status, 2);
     assert.equal(
       alone.stdout.trim(),
       'redact-traces --check: files=1 trace_zips=0 unreadable=1 tokens=0',
@@ -268,7 +280,7 @@ void test(
 );
 
 void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 끝난다', () => {
-  const root = mkdtempSync(join(tmpdir(), 'redact-traces-'));
+  const root = fakeRepo();
   try {
     assert.equal(run(root, '--check').status, 2);
     mkdirSync(join(root, 'test-artifacts/main/playwright-report'), {
@@ -292,57 +304,71 @@ void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 �
 });
 
 void test(
-  '절대 경로로 넘긴 폴더도 상대 경로와 같은 업로드 대상을 센다',
+  '어느 폴더에서 실행해도 저장소 루트의 같은 업로드 대상을 센다',
   inTemp((f) => {
     rmSync(f.broken);
     const report = join(f.root, 'test-artifacts/main/playwright-report');
     mkdirSync(report);
     writeFileSync(join(report, 'data.txt'), token());
-    const relative = run(f.root, '--check');
-    const absolute = python(
-      [
-        script,
-        '--check',
-        join(f.root, 'test-artifacts'),
-        join(f.root, 'test-results'),
-      ],
-      f.root,
+    const atRoot = run(f.root, '--check');
+    const elsewhere = python(
+      [scriptIn(f.root), '--check'],
+      // No test-artifacts/ or test-results/ here, unlike test-artifacts/main.
+      join(f.root, 'scripts'),
     );
     assert.equal(
-      relative.stdout.trim(),
+      atRoot.stdout.trim(),
       'redact-traces --check: files=2 trace_zips=2 unreadable=0 tokens=6',
     );
-    assert.equal(absolute.stdout, relative.stdout);
-    assert.equal(absolute.status, relative.status);
+    assert.equal(elsewhere.stdout, atRoot.stdout);
+    assert.equal(elsewhere.status, atRoot.status);
   }),
 );
 
 void test(
-  '빈 값·공백·없는 폴더·파일을 폴더로 주면 아무것도 바꾸지 않고 2로 끝난다',
+  '--check 말고 다른 인자나 일반 파일인 폴더는 아무것도 바꾸지 않고 2로 끝난다',
   inTemp((f) => {
-    writeFileSync(join(f.root, 'a-file'), 'x');
-    for (const bad of ['', '   ', 'typo-dir', 'a-file', '--other']) {
+    const elsewhere = join(f.root, 'elsewhere');
+    writeZip(join(elsewhere, 'test-results/x/trace.zip'), tokenZip());
+    const elsewhereBytes = readFileSync(
+      join(elsewhere, 'test-results/x/trace.zip'),
+    );
+    const bads = [
+      [''],
+      ['   '],
+      ['test-artifacts'],
+      ['test-artifacts', 'test-results'],
+      [join(f.root, 'test-results')],
+      [join(elsewhere, 'test-results')],
+      ['--other'],
+      ['--check', '--check'],
+    ];
+    for (const args of bads) {
       for (const mode of [[], ['--check']]) {
-        const result = python([script, ...mode, 'test-artifacts', bad], f.root);
-        assert.equal(
-          result.status,
-          2,
-          `${mode.join(' ')} ${JSON.stringify(bad)}`,
-        );
+        const result = run(f.root, ...mode, ...args);
+        assert.equal(result.status, 2, JSON.stringify([...mode, ...args]));
         assert.equal(result.stdout, '');
       }
     }
     assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
-    assert.equal(python([script], f.root).status, 2);
-    // Only the two artifact folders may be missing (no test-results in CI).
+    assert.deepEqual(
+      readFileSync(join(elsewhere, 'test-results/x/trace.zip')),
+      elsewhereBytes,
+    );
+    // Either folder may be missing (no test-results in CI after test:all).
     rmSync(join(f.root, 'test-results'), { recursive: true });
     assert.equal(run(f.root).status, 0);
     assert.equal(tokensIn(readZip(f.withTokens)), 0);
+    // A file where a folder should be is refused.
+    writeFileSync(join(f.root, 'test-results'), 'x');
+    for (const mode of [[], ['--check']]) {
+      assert.equal(run(f.root, ...mode).status, 2);
+    }
   }),
 );
 
 void test(
-  '폴더 안에 링크가 있으면 아무것도 바꾸지 않고 1로 끝나 업로드를 막는다',
+  '업로드 대상 안에 링크가 있으면 아무것도 바꾸지 않고 1로 끝나 업로드를 막는다',
   inTemp((f) => {
     const outside = join(f.root, 'outside');
     writeZip(join(outside, 'x/trace.zip'), tokenZip());
@@ -355,9 +381,56 @@ void test(
     assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
     assert.deepEqual(readFileSync(join(outside, 'x/trace.zip')), outsideBytes);
     assert.ok(readFileSync(f.broken));
-    // A linked folder given as the root itself is refused before any walk.
-    symlinkSync(outside, join(f.root, 'linked-root'));
-    assert.equal(python([script, 'linked-root'], f.root).status, 2);
+  }),
+);
+
+void test(
+  '숨김 이름과 HTML 보고서 자리의 링크는 업로드되지 않으므로 막지 않는다',
+  inTemp((f) => {
+    const outside = join(f.root, 'outside');
+    writeZip(join(outside, 'x/trace.zip'), tokenZip());
+    const outsideBytes = readFileSync(join(outside, 'x/trace.zip'));
+    const main = join(f.root, 'test-artifacts/main');
+    symlinkSync(outside, join(main, '.cache'));
+    symlinkSync(join(outside, 'x/trace.zip'), join(main, '.last-run.json'));
+    symlinkSync(outside, join(main, 'playwright-report'));
+    assert.equal(run(f.root).status, 0);
+    const after = run(f.root, '--check');
+    assert.equal(after.status, 0);
+    assert.equal(
+      after.stdout.trim(),
+      'redact-traces --check: files=2 trace_zips=2 unreadable=0 tokens=0',
+    );
+    assert.deepEqual(readFileSync(join(outside, 'x/trace.zip')), outsideBytes);
+  }),
+);
+
+void test(
+  '두 폴더 중 하나가 링크면 쓰기 전에 2로 끝나고 링크 너머를 지킨다',
+  inTemp((f) => {
+    const outside = join(f.root, 'outside');
+    writeZip(join(outside, 'x/trace.zip'), tokenZip());
+    writeFileSync(join(outside, 'trace.zip'), 'PK\x03\x04 broken');
+    const before = [
+      readFileSync(join(outside, 'x/trace.zip')),
+      readFileSync(join(outside, 'trace.zip')),
+    ];
+    rmSync(join(f.root, 'test-results'), { recursive: true });
+    symlinkSync(outside, join(f.root, 'test-results'));
+    for (const mode of [[], ['--check']]) {
+      const result = run(f.root, ...mode);
+      assert.equal(result.status, 2, mode.join(' '));
+      assert.equal(result.stdout, '');
+    }
+    assert.deepEqual(
+      [
+        readFileSync(join(outside, 'x/trace.zip')),
+        readFileSync(join(outside, 'trace.zip')),
+      ],
+      before,
+    );
+    assert.deepEqual(listing(outside), ['trace.zip', 'x']);
+    assert.deepEqual(readFileSync(f.withTokens), f.withTokensBytes);
   }),
 );
 

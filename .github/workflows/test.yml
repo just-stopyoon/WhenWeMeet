@@ -34,7 +34,7 @@ jobs:
       - name: Redact session tokens in traces
         id: redact
         if: failure()
-        run: python3 scripts/redact-traces.py test-artifacts test-results
+        run: python3 scripts/redact-traces.py
       - name: Keep failure diagnostics
         if: failure() && steps.redact.outcome == 'success'
         uses: actions/upload-artifact@v4

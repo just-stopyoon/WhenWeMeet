@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
 """Mask session tokens in Playwright trace.zip files before CI uploads them (#44).
 
-  python3 scripts/redact-traces.py <dir>...           redact every trace.zip in the upload set
-  python3 scripts/redact-traces.py --check <dir>...   count tokens left in the upload set
+  python3 scripts/redact-traces.py           redact every trace.zip in the upload set
+  python3 scripts/redact-traces.py --check   count tokens left in the upload set
 
-A session token is randomUUID()+randomUUID() (lib/account-store.ts). Both modes
-walk the same upload set: the files under each dir, leaving out what
+The upload set is fixed: the files under test-artifacts/ and test-results/ at
+the repository root (the folder above this script), leaving out what
 actions/upload-artifact@v4 in .github/workflows/test.yml leaves out (hidden
-files, test-artifacts/*/playwright-report/). Values are never printed.
+names, test-artifacts/*/playwright-report/). Both modes walk exactly this set
+and take no other argument. Values are never printed.
 
-Redact mode replaces each token with a placeholder of the same length in every
-non-image entry and keeps entry names, order and image bytes. A zip without
-tokens is left as is. A trace.zip it cannot redact (bad zip, rewrite error,
-tokens left after rewriting) is deleted, with one log line, and the run still
-exits 0: the rest is safe to upload. It exits 1, so CI uploads nothing, when
-the set itself is unsure: a link or an unreadable folder in the dirs, or a
-trace.zip it could not delete.
+Redact mode replaces each token (randomUUID()+randomUUID(), lib/account-store.ts)
+with a placeholder of the same length in every non-image entry and keeps entry
+names, order and image bytes. A zip without tokens is left as is. A trace.zip
+it cannot redact (bad zip, rewrite error, tokens left after rewriting) is
+deleted, with one log line, and the run still exits 0: the rest is safe to
+upload. It exits 1, so CI uploads nothing, when the set itself is unsure: a
+link among the files to upload, an unreadable folder, or a trace.zip it could
+not delete.
 
-Check mode exits 2 when there are no files or no trace.zip, 1 when any token
-is left or a zip cannot be read, else 0.
+Check mode exits 2 when there are no files or no readable trace.zip (before
+anything else), else 1 when any token is left or a file cannot be read, else 0.
 
-Each dir must be a real folder. Only test-artifacts and test-results may be
-missing (CI has no test-results after test:all); any other bad dir exits 2
+Either folder may be missing (CI has no test-results after test:all). A folder
+that is a link or not a folder, or any argument other than --check, exits 2
 before anything changes.
 """
 import os
@@ -34,7 +36,9 @@ from pathlib import Path
 UUID = rb'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 TOKEN = re.compile(UUID + UUID)
 PLACEHOLDER = b'REDACTED_SESSION_TOKEN'.ljust(72, b'_')
-OPTIONAL_DIRS = {'test-artifacts', 'test-results'}
+REPO = Path(__file__).resolve().parent.parent
+ARTIFACTS = REPO / 'test-artifacts'
+ROOTS = (ARTIFACTS, REPO / 'test-results')
 
 
 class UnsureSet(Exception):
@@ -48,43 +52,38 @@ def is_image(data):
     )
 
 
-def bad_root(root):
-    if not root.strip():
-        return 'empty dir'
-    path = Path(root)
+def bad_root(path):
     if path.is_symlink():
-        return f'link: {root}'
-    if path.is_dir():
-        return None
-    if not path.exists() and path.name in OPTIONAL_DIRS:
-        return None
-    return f'not a folder: {root}'
+        return f'link: {path.name}'
+    if path.exists() and not path.is_dir():
+        return f'not a folder: {path.name}'
+    return None
 
 
-def upload_set(roots):
+def upload_set():
     """Files actions/upload-artifact@v4 would take. Links and walk errors raise UnsureSet."""
     files = []
-    for root in roots:
-        base = Path(root)
+    for base in ROOTS:
         if not base.exists():
             continue
-        report_parent = Path(os.path.abspath(root)).name == 'test-artifacts'
 
         def fail(error):
-            raise UnsureSet(f'cannot list {error.filename}')
+            raise UnsureSet(f'cannot list {Path(error.filename).relative_to(REPO)}')
 
         for folder, dirs, names in os.walk(base, onerror=fail):
-            rel = Path(folder).relative_to(base)
-            for name in dirs + names:
-                if (Path(folder) / name).is_symlink():
-                    raise UnsureSet(f'link: {Path(folder) / name}')
-            # v4 skips hidden files and folders; the workflow skips HTML reports.
+            depth = len(Path(folder).relative_to(base).parts)
+            # v4 skips hidden names; the workflow skips HTML reports. Only what is
+            # left would be uploaded, so only that is checked for links.
             dirs[:] = sorted(
                 d for d in dirs
                 if not d.startswith('.')
-                and not (report_parent and len(rel.parts) == 1 and d == 'playwright-report')
+                and not (base == ARTIFACTS and depth == 1 and d == 'playwright-report')
             )
-            files += [Path(folder) / n for n in sorted(names) if not n.startswith('.')]
+            names = sorted(n for n in names if not n.startswith('.'))
+            for name in dirs + names:
+                if (Path(folder) / name).is_symlink():
+                    raise UnsureSet(f'link: {(Path(folder) / name).relative_to(REPO)}')
+            files += [Path(folder) / n for n in names]
     return files
 
 
@@ -113,9 +112,9 @@ def redact(path):
         tmp.unlink(missing_ok=True)
 
 
-def redact_all(roots):
+def redact_all():
     unsure = 0
-    for path in upload_set(roots):
+    for path in upload_set():
         if path.name != 'trace.zip':
             continue
         try:
@@ -124,17 +123,18 @@ def redact_all(roots):
             reason = type(error).__name__
         if not reason:
             continue
+        shown = path.relative_to(REPO)
         try:
             path.unlink()
-            print(f'redact-traces: removed {path} ({reason})')
+            print(f'redact-traces: removed {shown} ({reason})')
         except OSError as error:
             unsure += 1
-            print(f'redact-traces: could not remove {path} ({reason}; {type(error).__name__})')
+            print(f'redact-traces: could not remove {shown} ({reason}; {type(error).__name__})')
     return 1 if unsure else 0
 
 
-def check(roots):
-    files = upload_set(roots)
+def check():
+    files = upload_set()
     zips = unreadable = tokens = 0
     for path in files:
         try:
@@ -155,16 +155,17 @@ def check(roots):
 
 
 def main(argv):
-    mode = check if argv[:1] == ['--check'] else redact_all
-    roots = argv[1:] if mode is check else argv
-    problems = [p for p in map(bad_root, roots) if p] if roots else ['no dir']
+    if argv not in ([], ['--check']):
+        problems = ['takes no folder; it always uses test-artifacts and test-results']
+    else:
+        problems = [p for p in map(bad_root, ROOTS) if p]
     if problems:
         for problem in problems:
             print(f'redact-traces: {problem}', file=sys.stderr)
         print('\n'.join(__doc__.splitlines()[2:4]), file=sys.stderr)
         return 2
     try:
-        return mode(roots)
+        return (check if argv else redact_all)()
     except UnsureSet as error:
         print(f'redact-traces: upload set unsure ({error})')
         return 1
