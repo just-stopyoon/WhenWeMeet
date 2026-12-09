@@ -8,24 +8,43 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-// Compiled into a temp folder by scripts/test.mjs, so find the script from the cwd.
-const script = resolve('scripts/redact-traces.py');
+// Compiled into a temp folder by scripts/test.mjs, so find the repo from the cwd.
+const repo = realpathSync('.');
+const script = join(repo, 'scripts/redact-traces.py');
+// The repo is real only if its script is no link and sits right under it.
+assert.equal(realpathSync(script), script);
 // The script only handles test-artifacts/ and test-results/ beside its own
-// scripts/ folder, so each case copies it into a fake repo. The fake repos stay
-// inside this worktree, in the ignored test-results/.
-const fakeRepo = () => {
-  mkdirSync(resolve('test-results'), { recursive: true });
-  const root = mkdtempSync(join(resolve('test-results'), 'redact-traces-'));
-  mkdirSync(join(root, 'scripts'));
-  copyFileSync(script, join(root, 'scripts/redact-traces.py'));
-  return root;
+// scripts/ folder, so each case copies it into a fake repo. A fake repo is a
+// hidden folder made only for that case right under the real repo, outside both
+// real upload folders, and it is removed even when setting it up fails.
+const withRepo = (body: (root: string) => void) => () => {
+  const root = mkdtempSync(join(repo, '.redact-traces-'));
+  try {
+    mkdirSync(join(root, 'scripts'));
+    copyFileSync(script, join(root, 'scripts/redact-traces.py'));
+    body(root);
+  } finally {
+    // Undo chmod so the folder can be removed.
+    for (const dir of [
+      join(root, 'test-results/b'),
+      join(root, 'test-artifacts/main/locked'),
+    ]) {
+      try {
+        chmodSync(dir, 0o755);
+      } catch {
+        // not made by this test
+      }
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 };
 const scriptIn = (root: string) => join(root, 'scripts/redact-traces.py');
 const TOKEN =
@@ -100,8 +119,7 @@ const tokenZip = (): Entries => [
 const listing = (dir: string) => readdirSync(dir).sort();
 const asRoot = process.getuid?.() === 0;
 
-function fixture() {
-  const root = fakeRepo();
+function fixture(root: string) {
   const [a, b, c] = [token(), token(), token()];
   const withTokens: Entries = [
     [
@@ -169,25 +187,38 @@ function fixture() {
 const run = (root: string, ...args: string[]) =>
   python([scriptIn(root), ...args], root);
 const lines = (out: string) => out.trim().split('\n').filter(Boolean);
-const inTemp = (body: (f: ReturnType<typeof fixture>) => void) => () => {
-  const f = fixture();
-  try {
-    body(f);
-  } finally {
-    // Undo chmod so the folder can be removed.
-    for (const dir of [
-      join(f.root, 'test-results/b'),
-      join(f.root, 'test-artifacts/main/locked'),
-    ]) {
-      try {
-        chmodSync(dir, 0o755);
-      } catch {
-        // not made by this test
-      }
+const inTemp = (body: (f: ReturnType<typeof fixture>) => void) =>
+  withRepo((root) => body(fixture(root)));
+// Every path in the real upload folders, to show the cases add nothing there.
+const uploadSet = () =>
+  ['test-artifacts', 'test-results'].flatMap((name) => {
+    try {
+      return readdirSync(join(repo, name), { recursive: true })
+        .map((path) => join(name, path.toString()))
+        .sort();
+    } catch {
+      return [`${name}: absent`];
     }
-    rmSync(f.root, { recursive: true, force: true });
-  }
-};
+  });
+
+void test('가짜 저장소 준비가 중간에 실패해도 지우고 실제 업로드 폴더에는 아무것도 남기지 않는다', () => {
+  const before = uploadSet();
+  let made = '';
+  assert.throws(
+    withRepo((root) => {
+      made = root;
+      // A file where test-results/ should be stops fixture() after it wrote
+      // the readable traces.
+      writeFileSync(join(root, 'test-results'), 'x');
+      fixture(root);
+    }),
+    { code: 'ENOTDIR' },
+  );
+  assert.equal(dirname(made), repo);
+  assert.match(made, /\/\.redact-traces-[^/]+$/);
+  assert.throws(() => readdirSync(made), { code: 'ENOENT' });
+  assert.deepEqual(uploadSet(), before);
+});
 
 void test(
   'trace.zip의 세션 토큰을 같은 길이 자리표시자로 바꾸고 구조와 이미지 바이트를 지킨다',
@@ -279,9 +310,9 @@ void test(
   }),
 );
 
-void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 끝난다', () => {
-  const root = fakeRepo();
-  try {
+void test(
+  '점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 끝난다',
+  withRepo((root) => {
     assert.equal(run(root, '--check').status, 2);
     mkdirSync(join(root, 'test-artifacts/main/playwright-report'), {
       recursive: true,
@@ -298,10 +329,8 @@ void test('점검 모드는 업로드 대상이나 trace.zip이 없으면 2로 �
       result.stdout.trim(),
       'redact-traces --check: files=1 trace_zips=0 unreadable=0 tokens=0',
     );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+  }),
+);
 
 void test(
   '어느 폴더에서 실행해도 저장소 루트의 같은 업로드 대상을 센다',
