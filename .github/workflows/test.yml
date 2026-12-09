@@ -27,8 +27,16 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint:all
       - run: npm run test:all
-      - name: Keep failure diagnostics
+      # Traces keep the temporary test accounts' session cookies: mask them
+      # first. A trace that cannot be masked is deleted (one log line each).
+      # When the step cannot tell which files are safe it fails, and nothing
+      # is uploaded.
+      - name: Redact session tokens in traces
+        id: redact
         if: failure()
+        run: python3 scripts/redact-traces.py
+      - name: Keep failure diagnostics
+        if: failure() && steps.redact.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: test-failure-${{ github.run_id }}
