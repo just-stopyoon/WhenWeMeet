@@ -195,7 +195,25 @@ const stored = (page: Page) =>
     }
   }, key);
 
+const pageNow = (page: Page) => page.evaluate(() => Date.now());
+// The stored close time is the page clock at the click or refusal: not
+// before `since` (read just before it) and not after now.
+async function expectStoredSince(page: Page, since: number) {
+  const at = Number(await stored(page));
+  expect(at).toBeGreaterThanOrEqual(since);
+  expect(at).toBeLessThanOrEqual(await pageNow(page));
+}
+
+// Visible, and the text node is exactly the source text (no whitespace
+// normalising).
+async function expectExactText(element: Locator, text: string) {
+  await expect(element).toBeVisible();
+  expect(await element.textContent()).toBe(text);
+}
+
 const banner = (page: Page) => page.getByRole('group', { name: title });
+// Any kind of banner: for places where none may be shown.
+const anyBanner = (page: Page) => page.locator('.install-banner');
 const installButton = (page: Page) =>
   banner(page).getByRole('button', { name: '설치하기', exact: true });
 const closeButton = (page: Page) =>
@@ -212,7 +230,7 @@ async function home(page: Page) {
 async function reenter(page: Page) {
   await create(page).click();
   await expect(page.getByLabel('모임 이름', { exact: true })).toBeVisible();
-  await expect(banner(page)).toHaveCount(0);
+  await expect(anyBanner(page)).toHaveCount(0);
   await page.getByRole('button', { name: '내 모임으로' }).click();
   await home(page);
 }
@@ -264,7 +282,7 @@ test.describe('설치 이벤트 인수', () => {
         await expect(
           page.getByRole('tab', { name: '로그인', exact: true }),
         ).toBeVisible();
-        await expect(banner(page)).toHaveCount(0);
+        await expect(anyBanner(page)).toHaveCount(0);
         expect(await fire(page)).toBe(expected);
       });
     });
@@ -278,7 +296,7 @@ test.describe('데스크톱 기본 UA', () => {
     await home(page);
     expect(await fire(page)).toBe(false);
     await reenter(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 });
 
@@ -289,10 +307,9 @@ test.describe('Android', () => {
     await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
     await openWithEvent(page);
     await expect(banner(page)).toBeVisible();
-    await expect(banner(page).locator('b')).toHaveText(title, {
-      useInnerText: true,
-    });
-    await expect(banner(page).locator('p')).toHaveText(
+    await expectExactText(banner(page).locator('b'), title);
+    await expectExactText(
+      banner(page).locator('p'),
       '주소창 없이 바로 열 수 있어요.',
     );
     await expect(banner(page).getByRole('button')).toHaveText(['설치하기', '']);
@@ -330,19 +347,19 @@ test.describe('Android', () => {
     await page.goto('/');
     await home(page);
     expect(await fire(page)).toBe(true);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     // One poll whose answer changes the screen, applied before the check.
     mock.rooms = [{ ...room, title: '배너 모임 갱신' }];
     await expect(page.getByText('배너 모임 갱신')).toBeVisible({
       timeout: 10_000,
     });
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     // Settings sheet open and close.
     await page.getByRole('button', { name: '설정', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     // Tab hidden and back.
     for (const state of ['hidden', 'visible'])
       await page.evaluate((s) => {
@@ -352,7 +369,7 @@ test.describe('Android', () => {
         });
         document.dispatchEvent(new Event('visibilitychange'));
       }, state);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await reenter(page);
     await expect(banner(page)).toBeVisible();
   });
@@ -369,7 +386,7 @@ test.describe('Android', () => {
     await installButton(page).click({ force: true });
     expect(await prompts(page)).toBe(1);
     await choose(page, 'accepted');
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     expect(await stored(page)).toBeNull();
     expect(await prompts(page)).toBe(1);
   });
@@ -381,14 +398,15 @@ test.describe('Android', () => {
     await openWithEvent(page);
     await installButton(page).click();
     await expect.poll(() => prompts(page)).toBe(1);
+    const since = await pageNow(page);
     await choose(page, 'dismissed');
     // Stored by the time the app has read the result (control for the late
     // refusal test below).
     await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
-    expect(Number(await stored(page))).toBeGreaterThan(0);
-    await expect(banner(page)).toHaveCount(0);
+    await expectStoredSince(page, since);
+    await expect(anyBanner(page)).toHaveCount(0);
     await openWithEvent(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 
   test('설치 창을 띄우지 못하면 저장 없이 사라진다', async ({ page }) => {
@@ -398,7 +416,7 @@ test.describe('Android', () => {
       (window as unknown as { failPrompt: boolean }).failPrompt = true;
     });
     await installButton(page).click();
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     expect(await prompts(page)).toBe(1);
     expect(await stored(page)).toBeNull();
   });
@@ -411,14 +429,14 @@ test.describe('Android', () => {
     await installButton(page).click();
     await expect.poll(() => prompts(page)).toBe(1);
     await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await choose(page, 'dismissed');
     await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
     expect(await stored(page)).toBeNull();
     // A new event in this document is not taken either.
     expect(await fire(page)).toBe(false);
     await reenter(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 
   test('appinstalled는 보이는 배너를 바로 숨긴다', async ({ page }) => {
@@ -426,9 +444,9 @@ test.describe('Android', () => {
     await openWithEvent(page);
     await expect(banner(page)).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await reenter(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 
   test('X로 닫으면 코드로 참가로 포커스가 가고 14일 동안 없다', async ({
@@ -436,14 +454,15 @@ test.describe('Android', () => {
   }) => {
     await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
     await openWithEvent(page);
+    const since = await pageNow(page);
     await closeButton(page).click();
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await expect(
       page.getByRole('button', { name: '코드로 참가' }),
     ).toBeFocused();
-    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await expectStoredSince(page, since);
     await openWithEvent(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     for (const [days, visible] of [
       [13, false],
       [15, true],
@@ -453,7 +472,8 @@ test.describe('Android', () => {
         Date.now() - days * day,
       ] as const);
       await openWithEvent(page);
-      await expect(banner(page)).toHaveCount(visible ? 1 : 0);
+      if (visible) await expect(banner(page)).toBeVisible();
+      else await expect(anyBanner(page)).toHaveCount(0);
     }
   });
 
@@ -473,10 +493,10 @@ test.describe('Android', () => {
       await openWithEvent(page);
       await expect(banner(page)).toBeVisible();
       await closeButton(page).click();
-      await expect(banner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
       expect(await fire(page)).toBe(true);
       await reenter(page);
-      await expect(banner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
     });
 
   test('첫 판정 뒤 구독 전에 온 appinstalled도 그 홈의 배너를 숨긴다', async ({
@@ -497,7 +517,7 @@ test.describe('Android', () => {
     await home(page);
     // Reached: the banner was inserted and appinstalled went out at once.
     await expect.poll(() => fake(page, 'installedFired')).toBe(true);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 
   test('설치 결과를 기다리는 중 다시 들어온 홈도 대기와 거절을 따른다', async ({
@@ -515,10 +535,11 @@ test.describe('Android', () => {
     await home(page);
     await expect(installButton(page)).toBeDisabled();
     // The first event's refusal arrives.
+    const since = await pageNow(page);
     await choose(page, 'dismissed', 0);
     await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
-    expect(Number(await stored(page))).toBeGreaterThan(0);
-    await expect(banner(page)).toHaveCount(0);
+    await expectStoredSince(page, since);
+    await expect(anyBanner(page)).toHaveCount(0);
     expect(await prompts(page)).toBe(1);
   });
 
@@ -534,10 +555,10 @@ test.describe('Android', () => {
       await openWithEvent(page);
       await expect(banner(page)).toBeVisible();
       await closeButton(page).click();
-      await expect(banner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
       expect(await fire(page)).toBe(true);
       await reenter(page);
-      await expect(banner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
     });
 
   // #47 re-review: a pending prompt from an earlier home, a new event taken
@@ -552,14 +573,14 @@ test.describe('Android', () => {
     await expect.poll(() => prompts(page)).toBe(1);
     await page.getByRole('button', { name: /배너 모임/ }).click();
     await expect(page.locator('header b')).toHaveText('배너 모임');
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     expect(await fire(page)).toBe(true);
   }
   // The next poll has no room: the app goes home on its own.
   const roomGone = (mock: Mock) => (mock.rooms = []);
-  const expectStored = async (page: Page, outcome: Outcome) =>
+  const expectStored = async (page: Page, outcome: Outcome, since: number) =>
     outcome === 'dismissed'
-      ? expect(Number(await stored(page))).toBeGreaterThan(0)
+      ? expectStoredSince(page, since)
       : expect(await stored(page)).toBeNull();
 
   for (const outcome of ['dismissed', 'accepted', 'error'] as const) {
@@ -569,6 +590,7 @@ test.describe('Android', () => {
       const mock: Mock = { gets: 0, user: '방장', rooms: [room] };
       await mockMeeting(page, mock);
       await pendingInRoom(page);
+      const since = await pageNow(page);
       await page.evaluate((o) => {
         const fake = (window as unknown as { fakeInstall: Fake }).fakeInstall;
         new MutationObserver((_, observer) => {
@@ -582,8 +604,8 @@ test.describe('Android', () => {
       await home(page);
       // Reached: the new home inserted a banner and the result went out then.
       await expect.poll(() => fake(page, 'choseOnBanner')).toBe(true);
-      await expect(banner(page)).toHaveCount(0);
-      await expectStored(page, outcome);
+      await expect(anyBanner(page)).toHaveCount(0);
+      await expectStored(page, outcome, since);
       expect(await prompts(page)).toBe(1);
     });
 
@@ -596,9 +618,10 @@ test.describe('Android', () => {
       roomGone(mock);
       await home(page);
       await expect(installButton(page)).toBeDisabled();
+      const since = await pageNow(page);
       await choose(page, outcome, 0);
-      await expect(banner(page)).toHaveCount(0);
-      await expectStored(page, outcome);
+      await expect(anyBanner(page)).toHaveCount(0);
+      await expectStored(page, outcome, since);
       expect(await prompts(page)).toBe(1);
     });
 
@@ -609,11 +632,12 @@ test.describe('Android', () => {
       await mockMeeting(page, mock);
       await pendingInRoom(page);
       // Delivered before the poll brings home back.
+      const since = await pageNow(page);
       await choose(page, outcome, 0);
-      await expectStored(page, outcome);
+      await expectStored(page, outcome, since);
       roomGone(mock);
       await home(page);
-      if (outcome === 'dismissed') await expect(banner(page)).toHaveCount(0);
+      if (outcome === 'dismissed') await expect(anyBanner(page)).toHaveCount(0);
       else {
         // The new event taken on the room screen is still usable.
         await expect(banner(page)).toBeVisible();
@@ -632,7 +656,7 @@ test.describe('Android', () => {
     await home(page);
     expect(await fire(page)).toBe(false);
     await reenter(page);
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 
   test('모임이 0개인 홈에도 보인다', async ({ page }) => {
@@ -647,12 +671,12 @@ test.describe('Android', () => {
     await expect(banner(page)).toBeVisible();
     await page.getByRole('button', { name: '코드로 참가' }).click();
     await expect(page.locator('header b')).toHaveText('모임 참가');
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await page.getByRole('button', { name: '내 모임으로' }).click();
     await home(page);
     await page.getByRole('button', { name: /배너 모임/ }).click();
     await expect(page.locator('header b')).toHaveText('배너 모임');
-    await expect(banner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
   });
 });
 
@@ -675,16 +699,15 @@ test.describe('iPhone Safari', () => {
     await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
     await open(page);
     await expect(iphoneBanner(page)).toBeVisible();
-    await expect(iphoneBanner(page).locator('b')).toHaveText(iphoneTitle, {
-      useInnerText: true,
-    });
-    await expect(iphoneBanner(page).locator('p')).toHaveText(
+    await expectExactText(iphoneBanner(page).locator('b'), iphoneTitle);
+    await expectExactText(
+      iphoneBanner(page).locator('p'),
       '공유 메뉴에서 ‘홈 화면에 추가’를 눌러 주세요.',
-      { useInnerText: true },
     );
     // Only the close button; no install button anywhere.
     await expect(iphoneBanner(page).getByRole('button')).toHaveText(['']);
     await expect(page.getByRole('button', { name: '설치하기' })).toHaveCount(0);
+    // The positive iPhone screen: not the Android kind.
     await expect(banner(page)).toHaveCount(0);
     await expectPlaced(page, iphoneBanner(page));
     // The install event is still not taken on iPhone.
@@ -696,16 +719,17 @@ test.describe('iPhone Safari', () => {
   }) => {
     await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
     await open(page);
+    const since = await pageNow(page);
     await iphoneClose(page).click();
-    await expect(iphoneBanner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await expect(
       page.getByRole('button', { name: '코드로 참가' }),
     ).toBeFocused();
-    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await expectStoredSince(page, since);
     await reenter(page);
-    await expect(iphoneBanner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     await open(page);
-    await expect(iphoneBanner(page)).toHaveCount(0);
+    await expect(anyBanner(page)).toHaveCount(0);
     for (const [days, visible] of [
       [13, false],
       [15, true],
@@ -715,7 +739,8 @@ test.describe('iPhone Safari', () => {
         Date.now() - days * day,
       ] as const);
       await open(page);
-      await expect(iphoneBanner(page)).toHaveCount(visible ? 1 : 0);
+      if (visible) await expect(iphoneBanner(page)).toBeVisible();
+      else await expect(anyBanner(page)).toHaveCount(0);
     }
   });
 
@@ -731,9 +756,9 @@ test.describe('iPhone Safari', () => {
       await open(page);
       await expect(iphoneBanner(page)).toBeVisible();
       await iphoneClose(page).click();
-      await expect(iphoneBanner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
       await reenter(page);
-      await expect(iphoneBanner(page)).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
       // Storage is still blocked in the new document: nothing kept the close.
       await open(page);
       await expect(iphoneBanner(page)).toBeVisible();
@@ -755,8 +780,8 @@ test.describe('iPhone Safari', () => {
             true,
         ]),
       ).toEqual(reached);
-      await expect(page.locator('.install-banner')).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
       await reenter(page);
-      await expect(page.locator('.install-banner')).toHaveCount(0);
+      await expect(anyBanner(page)).toHaveCount(0);
     });
 });
