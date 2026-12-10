@@ -22,6 +22,9 @@ let installed = false;
 // A prompt whose result has not come yet. Document-wide, so a home entered
 // while waiting also waits and follows the result.
 let prompting = false;
+// How many prompt results have finished in this document. A home that saw a
+// different count at its first decision missed that result's hideAll.
+let settled = 0;
 // Kept for this document even when storage refuses the write (#46 Q3).
 let dismissedInMemory: number | undefined;
 // Every mounted banner: hidden by appinstalled and by a prompt's result.
@@ -98,15 +101,17 @@ export function useInstallBanner() {
     });
   });
   const [working, setWorking] = useState(prompting);
+  const [seenSettled] = useState(settled);
   useEffect(() => {
     const hide = () => setKind(null);
     hiders.add(hide);
-    // appinstalled may have come between the first decision and this.
-    if (installed) hide();
+    // appinstalled or an earlier prompt's result may have come between the
+    // first decision and this; results before the decision do not count.
+    if (installed || settled !== seenSettled) hide();
     return () => {
       hiders.delete(hide);
     };
-  }, []);
+  }, [seenSettled]);
 
   async function install() {
     const event = held;
@@ -123,6 +128,7 @@ export function useInstallBanner() {
       // A failed prompt is not a refusal: nothing is stored.
     } finally {
       prompting = false;
+      settled++;
       // This home may be gone; the one shown now follows the result.
       setKind(null);
       hideAll();

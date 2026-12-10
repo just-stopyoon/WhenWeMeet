@@ -39,13 +39,17 @@ const room: Room = {
   emails: {},
 };
 
+type Outcome = 'accepted' | 'dismissed' | 'error';
 type Fake = {
   // Fires a new cancelable event; returns its defaultPrevented.
   fire: () => boolean;
   prompts: number;
   // Resolves the userChoice of the nth fired event (default: the last one).
-  choose: (outcome: 'accepted' | 'dismissed', nth?: number) => void;
-  choices: ((outcome: 'accepted' | 'dismissed') => void)[];
+  // 'error' rejects the userChoice (a failed result).
+  choose: (outcome: Outcome, nth?: number) => void;
+  choices: ((outcome: Outcome) => void)[];
+  // Set when a result was delivered from inside the banner's insertion.
+  choseOnBanner: boolean;
   // How many times the app read a result's outcome: the app decides right
   // after the read, in the same synchronous step.
   outcomeReads: number;
@@ -66,19 +70,22 @@ function prepare({ standalone, block, preset, installedOnBanner }: Setup) {
     prompts: 0,
     outcomeReads: 0,
     installedFired: false,
+    choseOnBanner: false,
     choices: [],
     choose(outcome, nth) {
       fake.choices[nth ?? fake.choices.length - 1](outcome);
     },
     fire() {
-      const userChoice = new Promise<{ outcome: string }>((done) =>
+      const userChoice = new Promise<{ outcome: string }>((done, fail) =>
         fake.choices.push((outcome) =>
-          done({
-            get outcome() {
-              fake.outcomeReads++;
-              return outcome;
-            },
-          }),
+          outcome === 'error'
+            ? fail(new Error('userChoice failed'))
+            : done({
+                get outcome() {
+                  fake.outcomeReads++;
+                  return outcome;
+                },
+              }),
         ),
       );
       const event = Object.assign(
@@ -157,7 +164,7 @@ const prompts = (page: Page) =>
   page.evaluate(
     () => (window as unknown as { fakeInstall: Fake }).fakeInstall.prompts,
   );
-const choose = (page: Page, outcome: 'accepted' | 'dismissed', nth?: number) =>
+const choose = (page: Page, outcome: Outcome, nth?: number) =>
   page.evaluate(
     ([o, n]) =>
       (window as unknown as { fakeInstall: Fake }).fakeInstall.choose(o, n),
@@ -521,6 +528,88 @@ test.describe('Android', () => {
       await reenter(page);
       await expect(banner(page)).toHaveCount(0);
     });
+
+  // #47 re-review: a pending prompt from an earlier home, a new event taken
+  // on the room screen, and a poll that removes the room brings home back.
+  // That home comes from a fetch (not a click), so React runs its effects in
+  // a later task: a result delivered from the banner's insertion (a
+  // MutationObserver microtask) lands between the first decision and the
+  // subscription. Each order is fixed per result.
+  async function pendingInRoom(page: Page) {
+    await openWithEvent(page);
+    await installButton(page).click();
+    await expect.poll(() => prompts(page)).toBe(1);
+    await page.getByRole('button', { name: /배너 모임/ }).click();
+    await expect(page.locator('header b')).toHaveText('배너 모임');
+    await expect(banner(page)).toHaveCount(0);
+    expect(await fire(page)).toBe(true);
+  }
+  // The next poll has no room: the app goes home on its own.
+  const roomGone = (mock: Mock) => (mock.rooms = []);
+  const expectStored = async (page: Page, outcome: Outcome) =>
+    outcome === 'dismissed'
+      ? expect(Number(await stored(page))).toBeGreaterThan(0)
+      : expect(await stored(page)).toBeNull();
+
+  for (const outcome of ['dismissed', 'accepted', 'error'] as const) {
+    test(`이전 설치 결과(${outcome})가 새 홈의 첫 판정과 구독 사이에 와도 그 홈의 배너를 숨긴다`, async ({
+      page,
+    }) => {
+      const mock: Mock = { gets: 0, user: '방장', rooms: [room] };
+      await mockMeeting(page, mock);
+      await pendingInRoom(page);
+      await page.evaluate((o) => {
+        const fake = (window as unknown as { fakeInstall: Fake }).fakeInstall;
+        new MutationObserver((_, observer) => {
+          if (!document.querySelector('.install-banner')) return;
+          observer.disconnect();
+          fake.choseOnBanner = true;
+          fake.choose(o, 0);
+        }).observe(document, { childList: true, subtree: true });
+      }, outcome);
+      roomGone(mock);
+      await home(page);
+      // Reached: the new home inserted a banner and the result went out then.
+      await expect.poll(() => fake(page, 'choseOnBanner')).toBe(true);
+      await expect(banner(page)).toHaveCount(0);
+      await expectStored(page, outcome);
+      expect(await prompts(page)).toBe(1);
+    });
+
+    test(`이전 설치 결과(${outcome})가 새 홈의 구독 뒤에 와도 그 홈의 배너를 숨긴다`, async ({
+      page,
+    }) => {
+      const mock: Mock = { gets: 0, user: '방장', rooms: [room] };
+      await mockMeeting(page, mock);
+      await pendingInRoom(page);
+      roomGone(mock);
+      await home(page);
+      await expect(installButton(page)).toBeDisabled();
+      await choose(page, outcome, 0);
+      await expect(banner(page)).toHaveCount(0);
+      await expectStored(page, outcome);
+      expect(await prompts(page)).toBe(1);
+    });
+
+    test(`이전 설치 결과(${outcome})가 새 홈 전에 끝났으면 그 홈은 결과가 아니라 새 판정을 따른다`, async ({
+      page,
+    }) => {
+      const mock: Mock = { gets: 0, user: '방장', rooms: [room] };
+      await mockMeeting(page, mock);
+      await pendingInRoom(page);
+      // Delivered before the poll brings home back.
+      await choose(page, outcome, 0);
+      await expectStored(page, outcome);
+      roomGone(mock);
+      await home(page);
+      if (outcome === 'dismissed') await expect(banner(page)).toHaveCount(0);
+      else {
+        // The new event taken on the room screen is still usable.
+        await expect(banner(page)).toBeVisible();
+        await expect(installButton(page)).toBeEnabled();
+      }
+    });
+  }
 
   test('홈 화면 앱(standalone)에서는 없다', async ({ page }) => {
     await mockMeeting(
