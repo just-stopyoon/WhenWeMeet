@@ -1,5 +1,35 @@
 # API·브라우저 자동 테스트 검증 기록
 
+## 2026-12-10 홈 화면 설치 안내 배너 (#46, #47, #48)
+
+### 바뀐 것
+
+- 로그인한 사용자의 홈 제목 아래에 설치 안내 카드가 보입니다. Android Chrome·Samsung Internet·Edge는 "설치하기"로 브라우저 설치 창을 엽니다. iPhone Safari·Chrome은 "공유 메뉴에서 ‘홈 화면에 추가’를 눌러 주세요."로 안내하고 버튼은 없습니다. X나 설치 창 거절 뒤 그 기기·브라우저에서 14일 동안 보이지 않습니다. 홈 화면 앱(standalone), 인앱 브라우저, 데스크톱, iPad, iPhone Edge·Firefox에서는 보이지 않습니다.
+- 알림 미지원 안내(`pushUnsupportedText`)의 경로 문장을 배너와 같은 상수로 바꿨습니다. README "홈 화면에 추가" 절을 배너 설명과 경로 중립 문구로 고쳤습니다.
+- 서버·API·D1·게이트웨이·서비스 워커·manifest·GA4 변경은 없습니다(`git diff --name-only a35581c..HEAD`).
+
+### 로컬 검사
+
+- 최종: 깨끗한 `424f4e2`에서 `VERIFY result=PASS scope=all checks=3 failed=0`이었습니다. 단위 527/527, Playwright main 495 passed, account-delete 11 passed입니다(`.utmp/final-verify/20261210T181736-bec66de68169`). 시작 커밋 `a35581c`는 단위 506, main 411, account-delete 11이었고, 늘어난 수는 새 시험(단위 21, 배너 e2e 42 × 2폭) 수와 같습니다.
+- 티켓별: #47 `c2ba156` PASS(단위 519, main 477, account-delete 11). 최종 검수자가 `99f73f0`에서 한 실행도 PASS(단위 527, main 487, account-delete 11)였습니다.
+- 판정 함수 단위 시험(`tests/install-prompt.test.ts`): 이벤트 인수, 배너 판정 1–6번 각 줄과 순서 조합, standalone 두 입력 각각, 인앱 토큰 8개를 Android·iPhone 양성 UA에 하나씩, 14일 경계(시험 안의 독립 값), 잘못된 닫은 시각(미래·`NaN`·무한대·문자열·없음)입니다.
+- 변형: 판정 순서, `<`→`<=`, `0 <=` 제거, 토큰 하나 제거, 인수 조건의 `Android` 제거, 14일 상수 7일·28일, 인앱 검사를 5번 뒤로, `CriOS` 제거, `FxiOS`·`EdgiOS` 제외 제거에서 각각 해당 시험이 실패했습니다. order·no-fxios 두 변형은 첫 판정이 판정기·기대 목록의 잘못으로 어긋났고, 같은 로그를 다시 판정해 일치했습니다(다시 돌리지 않음).
+- 배너 e2e(`tests/e2e/install-banner-mocked.spec.ts`, Chromium 360·430, 모든 `/api/meeting` 모의, 가입·로그인 0): 인수(`defaultPrevented`), 홈 진입 시점(최초 조회 전·후 이벤트, 폴링·설정 시트·`visibilitychange` 뒤 재판정 없음), 설치 흐름(호출 1회, 수락·거절·예외, `appinstalled`, 늦은 결과, 결과가 새 홈의 첫 판정과 구독 사이·뒤에 오는 순서), X·포커스·14일(페이지 시계), 저장소 읽기·쓰기 차단, standalone, 홈 밖, 모임 0개, iPhone 문구, CSS 폭 240·287 확대, 2027-01-02 시계 대조입니다. 가짜 이벤트는 #46이 허용한 두 번째 공급 순서(로그인된 첫 홈에서 발송 → 만들기 → 홈)를 써서 PIN 입력이 없습니다.
+- 기존 시험 변경은 허용 표의 `tests/e2e/push-ui.spec.ts` `unsupportedText` 기대 문구 한 줄뿐입니다. 바꾸기 전에 원래 단언으로 돌려 두 소비자 × 두 폭 4건이 문구 차이로만 실패한 것을 남겼습니다(`.utmp/ticket-48/partial-push-ui-red`).
+- 첫 구현 실험(이 맥 Chromium 일반 프로필, `--bypass-app-banner-engagement-checks`, Android UA): 초회·재방문 모두 실제 `beforeinstallprompt`가 왔고 제품이 인수했습니다(`defaultPrevented` true). 두 번 모두 이벤트가 첫 홈이 그려진 뒤(225→267ms, 51→54ms) 와서 그 홈에는 배너가 없고, 다른 화면에 갔다 온 홈에 보였습니다(홈 진입 때만 판정하는 결정대로). 실제 설치 창은 열지 않았습니다.
+
+### 화면 확인
+
+- 로컬 Playwright Chromium·WebKit × 360·430(높이 900), 시작 커밋 `a35581c` 임시 워크트리와 `424f4e2`를 같은 스크립트로 찍었습니다. 저장소 시험 서버·임시 D1, 가짜 설치 이벤트·UA·standalone·알림 미지원은 init script로 만든 시험 전용 진입입니다.
+- 상태 ①–⑥(standalone 배너 없음, Android 배너·토스트, iPhone 배너, 모임 0개, CSS 폭 240·287 확대, 알림 미지원 "내 계정" 줄과 만들기 직후 시트)의 판정 176행이 모두 통과했습니다: 가로 넘침 0, 글자 칸 넘침 없음, "설치하기" 한 줄·중앙 입력이 그 버튼, 헤더·제목·하단 버튼·토스트 좌표 불변, 카드 이동량 = 배너 높이 + 간격(1px 안), 문구 일치, 옛 문구 0. 판정기에 변경 전 지표를 넣은 변형은 40행이 실패했습니다.
+- 최종 검수에서 CSS 폭 240 Android 배너가 464px로 길어져 "설치하기" 중앙이 하단 "새 모임 만들기"에 가리는 문제를 찾아, 좁을 때만 버튼을 글 아래 줄로 내렸습니다(360·430 기본 폭 배치는 같음).
+
+### 미검증
+
+- 병합 전 사람 확인: iPhone 13 Safari·Chrome의 배너 표시, 공유 메뉴의 "홈 화면에 추가", 홈 화면 앱에서 배너 없음, X 뒤 새로고침, 알림 줄 문구는 아직 하지 않았습니다.
+- 배포 후 확인: Galaxy Chrome·Samsung Internet의 실제 설치 창과 설치 뒤 배너 없음, 카카오톡 Android 인앱에서 배너 없음.
+- 원격 CI, 인앱 UA 토큰의 실제 값, 실제 설치 창의 수락·거절 순서는 로컬에서 확인하지 않았습니다.
+
 ## 2026-12-09 CI 실패 trace의 세션 토큰 가림 (#44)
 
 ### 실패 주입과 trace 열람
