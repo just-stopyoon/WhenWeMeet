@@ -6,8 +6,7 @@ import {
   type InstallBannerInput,
 } from '../lib/install-prompt';
 
-// #47 (parent #46 "두 단계: 이벤트 인수와 배너 판정"). Rule 5 (iPhone) is #48:
-// until then iPhone falls through to rule 6.
+// #47, #48 (parent #46 "두 단계: 이벤트 인수와 배너 판정").
 const ua = {
   androidChrome:
     'Mozilla/5.0 (Linux; Android 14; SM-G998N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
@@ -25,6 +24,10 @@ const ua = {
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
   iphoneChrome:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1',
+  iphoneEdge:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/131.2903.68 Mobile/15E148 Safari/605.1.15',
+  iphoneFirefox:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15',
   kakaoIphone:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 KAKAOTALK 10.9.0 Safari/604.1',
   ipadDesktop:
@@ -128,12 +131,78 @@ void test('rule 6: everything else shows nothing', () => {
     ua.macChrome,
     ua.windowsChrome,
     ua.ipadDesktop,
-    ua.iphoneSafari,
-    ua.iphoneChrome,
-    ua.kakaoIphone,
+    ua.iphoneEdge,
+    ua.iphoneFirefox,
     '',
   ])
     assert.equal(kind({ ua: value }), null, value);
+});
+
+// iPhone does not depend on a held event.
+const iphone = (change: Partial<InstallBannerInput>) =>
+  kind({ ua: ua.iphoneSafari, hasEvent: false, ...change });
+
+void test('rule 5: iPhone Safari and iPhone Chrome show the iPhone banner', () => {
+  for (const value of [ua.iphoneSafari, ua.iphoneChrome])
+    for (const hasEvent of [false, true])
+      assert.equal(iphone({ ua: value, hasEvent }), 'ios', value);
+});
+
+void test('rule 5: iPhone Edge and iPhone Firefox show nothing', () => {
+  assert.equal(iphone({ ua: ua.iphoneEdge }), null, 'EdgiOS');
+  assert.equal(iphone({ ua: ua.iphoneFirefox }), null, 'FxiOS');
+});
+
+void test('rule 5: iPad with a desktop UA shows nothing', () => {
+  assert.equal(iphone({ ua: ua.ipadDesktop }), null);
+});
+
+void test('order: an in-app token wins over iPhone Safari', () => {
+  assert.equal(iphone({ ua: ua.kakaoIphone }), null);
+});
+
+void test('rule 3: each in-app token alone hides the iPhone banner', () => {
+  assert.equal(iphone({}), 'ios');
+  for (const token of [
+    'KAKAOTALK',
+    'NAVER(inapp',
+    'Instagram',
+    'FBAN',
+    'FBAV',
+    'Line/',
+    'DaumApps',
+    '; wv)',
+  ])
+    assert.equal(iphone({ ua: `${ua.iphoneSafari} ${token}` }), null, token);
+});
+
+void test('order: closed within 14 days wins over iPhone Safari', () => {
+  assert.equal(iphone({ dismissedAt: now - fourteenDays + 1 }), null);
+});
+
+void test('order: standalone wins over iPhone Safari (each input alone)', () => {
+  for (const standalone of [
+    { displayMode: true, iosStandalone: false },
+    { displayMode: false, iosStandalone: true },
+  ])
+    assert.equal(iphone({ standalone }), null, JSON.stringify(standalone));
+});
+
+void test('time: the 14-day window on iPhone Safari', () => {
+  const cases: [unknown, 'ios' | null, string][] = [
+    [now + 1, 'ios', 'future +1ms'],
+    [now, null, 'now'],
+    [now - (fourteenDays - 1), null, '14 days - 1ms'],
+    [now - fourteenDays, 'ios', 'exactly 14 days'],
+    [NaN, 'ios', 'NaN'],
+    [Infinity, 'ios', 'Infinity'],
+    [-Infinity, 'ios', '-Infinity'],
+    [String(now), 'ios', 'string'],
+    [null, 'ios', 'null'],
+    [undefined, 'ios', 'none'],
+  ];
+  for (const [dismissedAt, expected, name] of cases)
+    assert.equal(iphone({ dismissedAt }), expected, name);
 });
 
 void test('order: standalone wins over an Android event', () => {

@@ -13,6 +13,10 @@ export type InstallBannerInput = {
   hasEvent: boolean;
 };
 
+// The iPhone add-to-home path, shared by the banner and the push notice so
+// both read the same (#46 Q5 보완: true whether Share is shown or under ⋯).
+export const iphoneAddPath = '공유 메뉴에서 ‘홈 화면에 추가’를 눌러 주세요.';
+
 export const installDismissMs = 14 * 24 * 60 * 60 * 1000;
 // Case-sensitive substrings (#46 Q4). Unverified against real app UAs.
 export const inAppTokens: readonly string[] = [
@@ -49,17 +53,26 @@ export function shouldTakeInstallEvent(ua: string, standalone: Standalone) {
   return ua.includes('Android') && !isInApp(ua) && !isStandalone(standalone);
 }
 
-// (나) The first matching row wins. Rule 5 (iPhone) comes with #48.
+// Rule 5: iPhone Chrome (CriOS), or Safari that is not Chrome, Firefox or
+// Edge (#46 Q4'). iPad sends a desktop UA and is not here.
+const isIphoneBrowser = (ua: string) =>
+  ua.includes('iPhone') &&
+  (ua.includes('CriOS') ||
+    (ua.includes('Safari') &&
+      !['CriOS', 'FxiOS', 'EdgiOS'].some((token) => ua.includes(token))));
+
+// (나) The first matching row wins.
 export function installBannerKind({
   ua,
   standalone,
   dismissedAt,
   now,
   hasEvent,
-}: InstallBannerInput): 'android' | null {
+}: InstallBannerInput): 'android' | 'ios' | null {
   if (isStandalone(standalone)) return null;
   if (isRecentDismissal(dismissedAt, now)) return null;
   if (isInApp(ua)) return null;
   if (ua.includes('Android') && hasEvent) return 'android';
+  if (isIphoneBrowser(ua)) return 'ios';
   return null;
 }

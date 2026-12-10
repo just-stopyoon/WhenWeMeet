@@ -1,7 +1,7 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { Room } from '../../lib/meeting';
 
-// #47 Android install banner, mocked: every /api/meeting request is answered
+// #47 Android and #48 iPhone install banner, mocked: every /api/meeting request is answered
 // here, so no sign-up or login is spent. The fake beforeinstallprompt is only
 // prepared by the init script; the test fires it on a screen where the app's
 // listener is already attached (#46 "가짜 이벤트 공급 순서"): on the first home,
@@ -56,7 +56,10 @@ type Fake = {
   installedFired: boolean;
 };
 type Setup = {
+  // display-mode: standalone matches.
   standalone: boolean;
+  // iOS navigator.standalone is true.
+  iosStandalone?: boolean;
   block: '' | 'read' | 'write';
   // Stored "closed at" value put in place before storage is blocked.
   preset?: string;
@@ -65,7 +68,13 @@ type Setup = {
   installedOnBanner?: boolean;
 };
 
-function prepare({ standalone, block, preset, installedOnBanner }: Setup) {
+function prepare({
+  standalone,
+  iosStandalone,
+  block,
+  preset,
+  installedOnBanner,
+}: Setup) {
   const fake: Fake = {
     prompts: 0,
     outcomeReads: 0,
@@ -125,6 +134,8 @@ function prepare({ standalone, block, preset, installedOnBanner }: Setup) {
         : list;
     };
   }
+  if (iosStandalone)
+    Object.defineProperty(Navigator.prototype, 'standalone', { value: true });
   // Throws only for the banner's key, on read or on write.
   if (block) {
     const method = block === 'read' ? 'getItem' : 'setItem';
@@ -214,6 +225,29 @@ async function openWithEvent(page: Page) {
   await reenter(page);
 }
 
+// Above the 다가오는 모임 card, below the title, clear of the fixed bottom
+// button, and no horizontal overflow.
+async function expectPlaced(page: Page, group: Locator) {
+  const rect = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom };
+  };
+  const box = (selector: string) =>
+    page.locator(selector).first().evaluate(rect);
+  const own = await group.evaluate(rect);
+  expect(own.top).toBeGreaterThanOrEqual((await box('.heading')).bottom);
+  expect(own.bottom).toBeLessThanOrEqual((await box('.home-summary')).top);
+  const fixed = await box('.bottom-action');
+  expect(own.bottom <= fixed.top || own.top >= fixed.bottom).toBe(true);
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
+}
+
 test.describe('설치 이벤트 인수', () => {
   for (const [name, ua, expected] of [
     ['Android Chrome', android, true],
@@ -266,30 +300,7 @@ test.describe('Android', () => {
     await installButton(page).focus();
     await page.keyboard.press('Tab');
     await expect(closeButton(page)).toBeFocused();
-    // Above the 다가오는 모임 card, below the title.
-    const box = (selector: string) =>
-      page
-        .locator(selector)
-        .first()
-        .evaluate((el) => {
-          const r = el.getBoundingClientRect();
-          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-        });
-    const group = await banner(page).evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-    });
-    expect(group.top).toBeGreaterThanOrEqual((await box('.heading')).bottom);
-    expect(group.bottom).toBeLessThanOrEqual((await box('.home-summary')).top);
-    const fixed = await box('.bottom-action');
-    expect(group.bottom <= fixed.top || group.top >= fixed.bottom).toBe(true);
-    expect(
-      await page.evaluate(
-        () =>
-          document.documentElement.scrollWidth <=
-          document.documentElement.clientWidth,
-      ),
-    ).toBe(true);
+    await expectPlaced(page, banner(page));
   });
 
   test('최초 조회 전에 온 이벤트로 첫 홈에 배너가 보인다', async ({ page }) => {
@@ -645,14 +656,107 @@ test.describe('Android', () => {
   });
 });
 
+// #48: no install event is needed; the banner is decided on each home entry.
 test.describe('iPhone Safari', () => {
   test.use({ userAgent: iphoneSafari });
-  test('iPhone 판정 전(#48)에는 없다', async ({ page }) => {
-    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+  const iphoneTitle = '홈 화면에 추가하면 앱처럼 쓸 수 있어요';
+  const iphoneBanner = (page: Page) =>
+    page.getByRole('group', { name: iphoneTitle });
+  const iphoneClose = (page: Page) =>
+    iphoneBanner(page).getByRole('button', { name: '닫기', exact: true });
+  async function open(page: Page) {
     await page.goto('/');
     await home(page);
-    expect(await fire(page)).toBe(false);
-    await reenter(page);
+  }
+
+  test('iPhone 문구만 보이고 설치하기는 없으며 배치가 겹치지 않는다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await open(page);
+    await expect(iphoneBanner(page)).toBeVisible();
+    await expect(iphoneBanner(page).locator('b')).toHaveText(iphoneTitle, {
+      useInnerText: true,
+    });
+    await expect(iphoneBanner(page).locator('p')).toHaveText(
+      '공유 메뉴에서 ‘홈 화면에 추가’를 눌러 주세요.',
+      { useInnerText: true },
+    );
+    // Only the close button; no install button anywhere.
+    await expect(iphoneBanner(page).getByRole('button')).toHaveText(['']);
+    await expect(page.getByRole('button', { name: '설치하기' })).toHaveCount(0);
     await expect(banner(page)).toHaveCount(0);
+    await expectPlaced(page, iphoneBanner(page));
+    // The install event is still not taken on iPhone.
+    expect(await fire(page)).toBe(false);
   });
+
+  test('X로 닫으면 코드로 참가로 포커스가 가고 14일 동안 없다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await open(page);
+    await iphoneClose(page).click();
+    await expect(iphoneBanner(page)).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: '코드로 참가' }),
+    ).toBeFocused();
+    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await reenter(page);
+    await expect(iphoneBanner(page)).toHaveCount(0);
+    await open(page);
+    await expect(iphoneBanner(page)).toHaveCount(0);
+    for (const [days, visible] of [
+      [13, false],
+      [15, true],
+    ] as const) {
+      await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
+        key,
+        Date.now() - days * day,
+      ] as const);
+      await open(page);
+      await expect(iphoneBanner(page)).toHaveCount(visible ? 1 : 0);
+    }
+  });
+
+  for (const block of ['read', 'write'] as const)
+    test(`저장소 ${block === 'read' ? '읽기' : '쓰기'} 예외에도 X 뒤 그 문서에서는 숨김이 유지되고 새 문서에서는 다시 보인다`, async ({
+      page,
+    }) => {
+      await mockMeeting(
+        page,
+        { gets: 0, user: '방장', rooms: [room] },
+        { block },
+      );
+      await open(page);
+      await expect(iphoneBanner(page)).toBeVisible();
+      await iphoneClose(page).click();
+      await expect(iphoneBanner(page)).toHaveCount(0);
+      await reenter(page);
+      await expect(iphoneBanner(page)).toHaveCount(0);
+      // Storage is still blocked in the new document: nothing kept the close.
+      await open(page);
+      await expect(iphoneBanner(page)).toBeVisible();
+      expect(await stored(page)).toBe(block === 'read' ? 'unreadable' : null);
+    });
+
+  for (const [name, setup, reached] of [
+    ['navigator.standalone', { iosStandalone: true }, [false, true]],
+    ['display-mode', { standalone: true }, [true, false]],
+  ] as const)
+    test(`홈 화면 앱(${name}만 참)에서는 없다`, async ({ page }) => {
+      await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] }, setup);
+      await open(page);
+      // Reached: exactly the one standalone input is true in the page.
+      expect(
+        await page.evaluate(() => [
+          window.matchMedia('(display-mode: standalone)').matches,
+          (navigator as Navigator & { standalone?: boolean }).standalone ===
+            true,
+        ]),
+      ).toEqual(reached);
+      await expect(page.locator('.install-banner')).toHaveCount(0);
+      await reenter(page);
+      await expect(page.locator('.install-banner')).toHaveCount(0);
+    });
 });
