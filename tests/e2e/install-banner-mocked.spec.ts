@@ -1,0 +1,456 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { Room } from '../../lib/meeting';
+
+// #47 Android install banner, mocked: every /api/meeting request is answered
+// here, so no sign-up or login is spent. The fake beforeinstallprompt is only
+// prepared by the init script; the test fires it on a screen where the app's
+// listener is already attached (#46 "가짜 이벤트 공급 순서"): on the first home,
+// then 새 모임 만들기 → 내 모임으로 re-enters home. A reload drops the held
+// event, so every new document gets a new one the same way.
+
+const android =
+  'Mozilla/5.0 (Linux; Android 14; SM-G998N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const kakaoAndroid = `${android};KAKAOTALK 2410900;`;
+const iphoneSafari =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
+const key = 'wwm-install-banner-dismissed';
+const day = 24 * 60 * 60 * 1000;
+const title = '홈 화면에 앱으로 추가해 보세요';
+
+const room: Room = {
+  title: '배너 모임',
+  start: '2026-12-20',
+  end: '2026-12-31',
+  size: 4,
+  mode: 'most',
+  id: 'banner-room',
+  code: 'BANNERROOM01',
+  host: '방장',
+  members: ['방장'],
+  responses: {},
+  stage: 'schedule',
+  regions: [],
+  votes: {},
+  round: 1,
+  regionRevision: 0,
+  attendees: [],
+  confirmations: {},
+  links: [],
+  emails: {},
+};
+
+type Fake = {
+  // Fires a new cancelable event; returns its defaultPrevented.
+  fire: () => boolean;
+  prompts: number;
+  choose: (outcome: 'accepted' | 'dismissed') => void;
+};
+type Setup = { standalone: boolean; block: '' | 'read' | 'write' };
+
+function prepare({ standalone, block }: Setup) {
+  const fake: Fake = {
+    prompts: 0,
+    choose: () => {},
+    fire() {
+      let choose: Fake['choose'] = () => {};
+      const userChoice = new Promise<{ outcome: string }>(
+        (done) => (choose = (outcome) => done({ outcome })),
+      );
+      const event = Object.assign(
+        new Event('beforeinstallprompt', { cancelable: true }),
+        {
+          userChoice,
+          prompt: () => {
+            fake.prompts++;
+            return (window as unknown as { failPrompt?: boolean }).failPrompt
+              ? Promise.reject(new Error('prompt failed'))
+              : Promise.resolve();
+          },
+        },
+      );
+      fake.choose = choose;
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    },
+  };
+  (window as unknown as { fakeInstall: Fake }).fakeInstall = fake;
+  // The push prompt after a create would cover the screens.
+  localStorage.setItem('wwm-push-prompt-later', '1');
+  if (standalone) {
+    const original = window.matchMedia.bind(window);
+    window.matchMedia = (query: string) => {
+      const list = original(query);
+      return query === '(display-mode: standalone)'
+        ? Object.defineProperty(list, 'matches', { value: true })
+        : list;
+    };
+  }
+  // Throws only for the banner's key, on read or on write.
+  if (block) {
+    const method = block === 'read' ? 'getItem' : 'setItem';
+    const { value } = Object.getOwnPropertyDescriptor(
+      Storage.prototype,
+      method,
+    ) as { value: (this: Storage, ...args: string[]) => unknown };
+    Object.defineProperty(Storage.prototype, method, {
+      configurable: true,
+      value(this: Storage, ...args: string[]) {
+        if (args[0] === 'wwm-install-banner-dismissed')
+          throw new DOMException('blocked', 'SecurityError');
+        return value.apply(this, args);
+      },
+    });
+  }
+}
+
+type Mock = { gets: number; user: string; rooms: Room[]; hold?: Promise<void> };
+
+async function mockMeeting(page: Page, mock: Mock, setup: Partial<Setup> = {}) {
+  const options: Setup = { standalone: false, block: '', ...setup };
+  await page.addInitScript(prepare, options);
+  await page.route('**/api/meeting', async (route) => {
+    if (route.request().method() !== 'GET') return route.abort();
+    mock.gets++;
+    if (mock.hold) await mock.hold;
+    await route.fulfill({ json: { user: mock.user, rooms: mock.rooms } });
+  });
+}
+
+const fire = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { fakeInstall: Fake }).fakeInstall.fire(),
+  );
+const prompts = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { fakeInstall: Fake }).fakeInstall.prompts,
+  );
+const choose = (page: Page, outcome: 'accepted' | 'dismissed') =>
+  page.evaluate(
+    (o) => (window as unknown as { fakeInstall: Fake }).fakeInstall.choose(o),
+    outcome,
+  );
+const stored = (page: Page) =>
+  page.evaluate((k) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return 'unreadable';
+    }
+  }, key);
+
+const banner = (page: Page) => page.getByRole('group', { name: title });
+const installButton = (page: Page) =>
+  banner(page).getByRole('button', { name: '설치하기', exact: true });
+const closeButton = (page: Page) =>
+  banner(page).getByRole('button', { name: '닫기', exact: true });
+const create = (page: Page) =>
+  page.getByRole('button', { name: '새 모임 만들기', exact: true });
+
+async function home(page: Page) {
+  await expect(create(page)).toBeVisible();
+  await expect(page.locator('.home-summary')).toBeVisible();
+}
+
+// Create screen and back: a new home entry.
+async function reenter(page: Page) {
+  await create(page).click();
+  await expect(page.getByLabel('모임 이름', { exact: true })).toBeVisible();
+  await expect(banner(page)).toHaveCount(0);
+  await page.getByRole('button', { name: '내 모임으로' }).click();
+  await home(page);
+}
+
+// First home → event (taken) → re-entry, on a new document.
+async function openWithEvent(page: Page) {
+  await page.goto('/');
+  await home(page);
+  expect(await fire(page)).toBe(true);
+  await reenter(page);
+}
+
+test.describe('설치 이벤트 인수', () => {
+  for (const [name, ua, expected] of [
+    ['Android Chrome', android, true],
+    ['데스크톱 기본', undefined, false],
+    ['카카오톡 Android', kakaoAndroid, false],
+  ] as const) {
+    test.describe(name, () => {
+      if (ua) test.use({ userAgent: ua });
+      test(`로그인 화면에서 받은 이벤트의 defaultPrevented는 ${expected}다`, async ({
+        page,
+      }) => {
+        await mockMeeting(page, { gets: 0, user: '', rooms: [] });
+        await page.goto('/');
+        await expect(
+          page.getByRole('tab', { name: '로그인', exact: true }),
+        ).toBeVisible();
+        await expect(banner(page)).toHaveCount(0);
+        expect(await fire(page)).toBe(expected);
+      });
+    });
+  }
+});
+
+test.describe('데스크톱 기본 UA', () => {
+  test('홈에서 이벤트를 받고 다시 들어와도 배너가 없다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await page.goto('/');
+    await home(page);
+    expect(await fire(page)).toBe(false);
+    await reenter(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+});
+
+test.describe('Android', () => {
+  test.use({ userAgent: android });
+
+  test('배너 문구·버튼·Tab 순서와 배치', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await expect(banner(page)).toBeVisible();
+    await expect(banner(page).locator('b')).toHaveText(title, {
+      useInnerText: true,
+    });
+    await expect(banner(page).locator('p')).toHaveText(
+      '주소창 없이 바로 열 수 있어요.',
+    );
+    await expect(banner(page).getByRole('button')).toHaveText(['설치하기', '']);
+    await expect(closeButton(page)).toBeVisible();
+    await installButton(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(closeButton(page)).toBeFocused();
+    // Above the 다가오는 모임 card, below the title.
+    const box = (selector: string) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+        });
+    const group = await banner(page).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    });
+    expect(group.top).toBeGreaterThanOrEqual((await box('.heading')).bottom);
+    expect(group.bottom).toBeLessThanOrEqual((await box('.home-summary')).top);
+    const fixed = await box('.bottom-action');
+    expect(group.bottom <= fixed.top || group.top >= fixed.bottom).toBe(true);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(true);
+  });
+
+  test('최초 조회 전에 온 이벤트로 첫 홈에 배너가 보인다', async ({ page }) => {
+    let release = () => {};
+    const mock: Mock = {
+      gets: 0,
+      user: '방장',
+      rooms: [room],
+      hold: new Promise<void>((done) => (release = done)),
+    };
+    await mockMeeting(page, mock);
+    await page.goto('/');
+    // The held GET comes from the app's own code, so its listener is on.
+    await expect.poll(() => mock.gets).toBe(1);
+    await expect(page.getByText('모임을 준비하고 있어요')).toBeVisible();
+    expect(await fire(page)).toBe(true);
+    release();
+    await home(page);
+    await expect(banner(page)).toBeVisible();
+  });
+
+  test('홈에 머무는 동안 온 이벤트는 다음 홈 진입까지 배너를 끼우지 않는다', async ({
+    page,
+  }) => {
+    const mock: Mock = { gets: 0, user: '방장', rooms: [room] };
+    await mockMeeting(page, mock);
+    await page.goto('/');
+    await home(page);
+    expect(await fire(page)).toBe(true);
+    await expect(banner(page)).toHaveCount(0);
+    // One poll.
+    const before = mock.gets;
+    await expect.poll(() => mock.gets, { timeout: 10_000 }).toBe(before + 1);
+    await expect(banner(page)).toHaveCount(0);
+    // Settings sheet open and close.
+    await page.getByRole('button', { name: '설정', exact: true }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(banner(page)).toHaveCount(0);
+    // Tab hidden and back.
+    for (const state of ['hidden', 'visible'])
+      await page.evaluate((s) => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => s,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+    await expect(banner(page)).toHaveCount(0);
+    await reenter(page);
+    await expect(banner(page)).toBeVisible();
+  });
+
+  test('설치하기는 설치 창을 한 번 띄우고 수락하면 저장 없이 사라진다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await installButton(page).click();
+    await expect.poll(() => prompts(page)).toBe(1);
+    // A second press while the result is pending.
+    await expect(installButton(page)).toBeDisabled();
+    await installButton(page).click({ force: true });
+    expect(await prompts(page)).toBe(1);
+    await choose(page, 'accepted');
+    await expect(banner(page)).toHaveCount(0);
+    expect(await stored(page)).toBeNull();
+    expect(await prompts(page)).toBe(1);
+  });
+
+  test('설치 창에서 거절하면 저장되고 새 문서에서 새 이벤트를 받아도 없다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await installButton(page).click();
+    await expect.poll(() => prompts(page)).toBe(1);
+    await choose(page, 'dismissed');
+    await expect(banner(page)).toHaveCount(0);
+    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await openWithEvent(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('설치 창을 띄우지 못하면 저장 없이 사라진다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await page.evaluate(() => {
+      (window as unknown as { failPrompt: boolean }).failPrompt = true;
+    });
+    await installButton(page).click();
+    await expect(banner(page)).toHaveCount(0);
+    expect(await prompts(page)).toBe(1);
+    expect(await stored(page)).toBeNull();
+  });
+
+  test('appinstalled 뒤 늦은 거절은 저장하지 않고 다시 들어와도 없다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await installButton(page).click();
+    await expect.poll(() => prompts(page)).toBe(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+    await expect(banner(page)).toHaveCount(0);
+    await choose(page, 'dismissed');
+    // Let the late result settle before reading storage.
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+    expect(await stored(page)).toBeNull();
+    // A new event in this document is not taken either.
+    expect(await fire(page)).toBe(false);
+    await reenter(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('appinstalled는 보이는 배너를 바로 숨긴다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await expect(banner(page)).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+    await expect(banner(page)).toHaveCount(0);
+    await reenter(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('X로 닫으면 코드로 참가로 포커스가 가고 14일 동안 없다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await closeButton(page).click();
+    await expect(banner(page)).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: '코드로 참가' }),
+    ).toBeFocused();
+    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await openWithEvent(page);
+    await expect(banner(page)).toHaveCount(0);
+    await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
+      key,
+      Date.now() - 15 * day,
+    ] as const);
+    await openWithEvent(page);
+    await expect(banner(page)).toBeVisible();
+  });
+
+  for (const block of ['read', 'write'] as const)
+    test(`저장소 ${block === 'read' ? '읽기' : '쓰기'} 예외에도 X 뒤 그 문서에서는 숨김이 유지된다`, async ({
+      page,
+    }) => {
+      await mockMeeting(
+        page,
+        { gets: 0, user: '방장', rooms: [room] },
+        { block },
+      );
+      await openWithEvent(page);
+      await expect(banner(page)).toBeVisible();
+      await closeButton(page).click();
+      await expect(banner(page)).toHaveCount(0);
+      expect(await fire(page)).toBe(true);
+      await reenter(page);
+      await expect(banner(page)).toHaveCount(0);
+    });
+
+  test('홈 화면 앱(standalone)에서는 없다', async ({ page }) => {
+    await mockMeeting(
+      page,
+      { gets: 0, user: '방장', rooms: [room] },
+      { standalone: true },
+    );
+    await page.goto('/');
+    await home(page);
+    expect(await fire(page)).toBe(false);
+    await reenter(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('모임이 0개인 홈에도 보인다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [] });
+    await openWithEvent(page);
+    await expect(banner(page)).toBeVisible();
+  });
+
+  test('홈 밖(참가·모임 화면)에는 없다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await openWithEvent(page);
+    await expect(banner(page)).toBeVisible();
+    await page.getByRole('button', { name: '코드로 참가' }).click();
+    await expect(page.locator('header b')).toHaveText('모임 참가');
+    await expect(banner(page)).toHaveCount(0);
+    await page.getByRole('button', { name: '내 모임으로' }).click();
+    await home(page);
+    await page.getByRole('button', { name: /배너 모임/ }).click();
+    await expect(page.locator('header b')).toHaveText('배너 모임');
+    await expect(banner(page)).toHaveCount(0);
+  });
+});
+
+test.describe('iPhone Safari', () => {
+  test.use({ userAgent: iphoneSafari });
+  test('iPhone 판정 전(#48)에는 없다', async ({ page }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
+    await page.goto('/');
+    await home(page);
+    expect(await fire(page)).toBe(false);
+    await reenter(page);
+    await expect(banner(page)).toHaveCount(0);
+  });
+});
