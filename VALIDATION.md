@@ -10,7 +10,7 @@
 
 ### 로컬 검사
 
-- 최종: 깨끗한 `424f4e2`에서 `VERIFY result=PASS scope=all checks=3 failed=0`이었습니다. 단위 527/527, Playwright main 495 passed, account-delete 11 passed입니다(`.utmp/final-verify/20261210T181736-bec66de68169`). 시작 커밋 `a35581c`는 단위 506, main 411, account-delete 11이었고, 늘어난 수는 새 시험(단위 21, 배너 e2e 42 × 2폭) 수와 같습니다.
+- 최종: 깨끗한 `0d0aa42`에서 `VERIFY result=PASS scope=all checks=3 failed=0`이었습니다. 단위 527/527, Playwright main 495 passed, account-delete 11 passed입니다(`.utmp/final-verify-2/20261210T194117-184e038fa02a`). 그 앞 `424f4e2`도 같은 수로 PASS였습니다(`.utmp/final-verify/20261210T181736-bec66de68169`). 시작 커밋 `a35581c`는 단위 506, main 411, account-delete 11이었고, 늘어난 수는 새 시험(단위 21, 배너 e2e 42 × 2폭) 수와 같습니다.
 - 티켓별: #47 `c2ba156` PASS(단위 519, main 477, account-delete 11). 최종 검수자가 `99f73f0`에서 한 실행도 PASS(단위 527, main 487, account-delete 11)였습니다.
 - 판정 함수 단위 시험(`tests/install-prompt.test.ts`): 이벤트 인수, 배너 판정 1–6번 각 줄과 순서 조합, standalone 두 입력 각각, 인앱 토큰 8개를 Android·iPhone 양성 UA에 하나씩, 14일 경계(시험 안의 독립 값), 잘못된 닫은 시각(미래·`NaN`·무한대·문자열·없음)입니다.
 - 변형: 판정 순서, `<`→`<=`, `0 <=` 제거, 토큰 하나 제거, 인수 조건의 `Android` 제거, 14일 상수 7일·28일, 인앱 검사를 5번 뒤로, `CriOS` 제거, `FxiOS`·`EdgiOS` 제외 제거에서 각각 해당 시험이 실패했습니다. order·no-fxios 두 변형은 첫 판정이 판정기·기대 목록의 잘못으로 어긋났고, 같은 로그를 다시 판정해 일치했습니다(다시 돌리지 않음).
@@ -20,9 +20,10 @@
 
 ### 화면 확인
 
-- 로컬 Playwright Chromium·WebKit × 360·430(높이 900), 시작 커밋 `a35581c` 임시 워크트리와 `424f4e2`를 같은 스크립트로 찍었습니다. 저장소 시험 서버·임시 D1, 가짜 설치 이벤트·UA·standalone·알림 미지원은 init script로 만든 시험 전용 진입입니다.
+- 로컬 Playwright Chromium·WebKit × 360·430(높이 900), 시작 커밋 `a35581c` 임시 워크트리와 `0d0aa42`를 같은 스크립트로 찍었습니다. 저장소 시험 서버·임시 D1, 가짜 설치 이벤트·UA·standalone·알림 미지원은 init script로 만든 시험 전용 진입입니다.
 - 상태 ①–⑥(standalone 배너 없음, Android 배너·토스트, iPhone 배너, 모임 0개, CSS 폭 240·287 확대, 알림 미지원 "내 계정" 줄과 만들기 직후 시트)의 판정 176행이 모두 통과했습니다: 가로 넘침 0, 글자 칸 넘침 없음, "설치하기" 한 줄·중앙 입력이 그 버튼, 헤더·제목·하단 버튼·토스트 좌표 불변, 카드 이동량 = 배너 높이 + 간격(1px 안), 문구 일치, 옛 문구 0. 판정기에 변경 전 지표를 넣은 변형은 40행이 실패했습니다.
 - 최종 검수에서 CSS 폭 240 Android 배너가 464px로 길어져 "설치하기" 중앙이 하단 "새 모임 만들기"에 가리는 문제를 찾아, 좁을 때만 버튼을 글 아래 줄로 내렸습니다(360·430 기본 폭 배치는 같음).
+- 사람 화면 판정(2026-12-10)에서 배너 글이 어절 중간("추가해/보세요"가 아닌 "추가/해" 식)에서 줄바꿈되는 것을 보고, 배너 글에 `word-break: keep-all`만 더했습니다(`0d0aa42`). 다른 배치·문구는 그대로이고, 배너 e2e 부분 실행 84 passed, 위 176행 판정도 `0d0aa42`에서 다시 모두 통과했습니다. CSS 폭 240 Android 배너 높이는 163.5px로 바뀌지 않았습니다.
 
 ### 미검증
 
