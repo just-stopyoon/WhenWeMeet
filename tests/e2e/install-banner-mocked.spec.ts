@@ -17,10 +17,16 @@ const key = 'wwm-install-banner-dismissed';
 const day = 24 * 60 * 60 * 1000;
 const title = '홈 화면에 앱으로 추가해 보세요';
 
+// The room is active on whatever day the tests run (#46 final review 2): a
+// fixed end date drops it from home after that day. Korean dates, as the app
+// uses.
+const runAt = Date.now();
+const koreanDate = (at: number) =>
+  new Date(at + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 const room: Room = {
   title: '배너 모임',
-  start: '2026-12-20',
-  end: '2026-12-31',
+  start: koreanDate(runAt),
+  end: koreanDate(runAt + 11 * day),
   size: 4,
   mode: 'most',
   id: 'banner-room',
@@ -62,7 +68,8 @@ type Setup = {
   iosStandalone?: boolean;
   block: '' | 'read' | 'write';
   // Stored "closed at" value put in place before storage is blocked.
-  preset?: string;
+  // A string as is, or a time relative to the page clock.
+  preset?: string | { fromNow: number };
   // Dispatch appinstalled as soon as the banner is inserted, before React
   // runs the banner's effects.
   installedOnBanner?: boolean;
@@ -117,7 +124,10 @@ function prepare({
   // The push prompt after a create would cover the screens.
   localStorage.setItem('wwm-push-prompt-later', '1');
   if (preset !== undefined)
-    localStorage.setItem('wwm-install-banner-dismissed', preset);
+    localStorage.setItem(
+      'wwm-install-banner-dismissed',
+      typeof preset === 'string' ? preset : String(Date.now() + preset.fromNow),
+    );
   if (installedOnBanner)
     new MutationObserver((_, observer) => {
       if (!document.querySelector('.install-banner')) return;
@@ -467,10 +477,11 @@ test.describe('Android', () => {
       [13, false],
       [15, true],
     ] as const) {
-      await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
-        key,
-        Date.now() - days * day,
-      ] as const);
+      // Days before the page clock, not the test runner's.
+      await page.evaluate(
+        ([k, ago]) => localStorage.setItem(k, String(Date.now() - ago)),
+        [key, days * day] as const,
+      );
       await openWithEvent(page);
       if (visible) await expect(banner(page)).toBeVisible();
       else await expect(anyBanner(page)).toHaveCount(0);
@@ -479,7 +490,7 @@ test.describe('Android', () => {
 
   for (const [name, preset] of [
     ['Infinity', 'Infinity'],
-    ['내일', String(Date.now() + day)],
+    ['내일', { fromNow: day }],
     ['NaN', 'NaN'],
   ] as const)
     test(`저장값이 ${name}이고 쓰기만 막혀도 X 뒤 그 문서에서는 숨김이 유지된다`, async ({
@@ -734,10 +745,11 @@ test.describe('iPhone Safari', () => {
       [13, false],
       [15, true],
     ] as const) {
-      await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
-        key,
-        Date.now() - days * day,
-      ] as const);
+      // Days before the page clock, not the test runner's.
+      await page.evaluate(
+        ([k, ago]) => localStorage.setItem(k, String(Date.now() - ago)),
+        [key, days * day] as const,
+      );
       await open(page);
       if (visible) await expect(iphoneBanner(page)).toBeVisible();
       else await expect(anyBanner(page)).toHaveCount(0);
@@ -785,3 +797,68 @@ test.describe('iPhone Safari', () => {
       await expect(anyBanner(page)).toHaveCount(0);
     });
 });
+
+// #46 final review 1: 360 and 430 at 150% zoom are CSS 240 and 287 wide
+// (900 / 1.5 = 600 high). A 14-character name makes the title block tall.
+const longName = '가나다라마바사아자차카타파하';
+// Height cap: the 360 base banner is 95–116px; at 150% zoom the text may
+// take a few more lines, but the banner must stay well inside the first
+// 600px screen (40%) so the buttons are not pushed under the fixed bottom.
+const zoomHeightCap = 240;
+for (const width of [240, 287])
+  for (const [kind, ua] of [
+    ['Android', android],
+    ['iPhone Safari', iphoneSafari],
+  ] as const)
+    test.describe(`150% 확대 CSS 폭 ${width} ${kind}`, () => {
+      test.use({ userAgent: ua, viewport: { width, height: 600 } });
+      test('제목·설명·버튼이 넘치지 않고 배너가 낮으며 버튼 중앙을 누르면 그 버튼이 잡힌다', async ({
+        page,
+      }) => {
+        await mockMeeting(page, { gets: 0, user: longName, rooms: [room] });
+        if (kind === 'Android') await openWithEvent(page);
+        else {
+          await page.goto('/');
+          await home(page);
+        }
+        const group = anyBanner(page);
+        await expect(group).toBeVisible();
+        const parts = [
+          group.locator('b'),
+          group.locator('p'),
+          group.getByRole('button', { name: '닫기', exact: true }),
+        ];
+        const action = group.getByRole('button', {
+          name: '설치하기',
+          exact: true,
+        });
+        if (kind === 'Android') parts.push(action);
+        else await expect(action).toHaveCount(0);
+        for (const part of parts) {
+          await expect(part).toBeVisible();
+          const [scroll, client] = await part.evaluate((el) => [
+            el.scrollWidth,
+            el.clientWidth,
+          ]);
+          expect(scroll).toBeLessThanOrEqual(client);
+        }
+        const height = await group.evaluate(
+          (el) => el.getBoundingClientRect().height,
+        );
+        // Soft: a red run records the height and every hit together.
+        expect.soft(height).toBeLessThanOrEqual(zoomHeightCap);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        // The buttons' centres at scroll 0 reach the buttons themselves.
+        for (const button of parts.slice(2)) {
+          const hit = await button.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const at = document.elementFromPoint(
+              r.left + r.width / 2,
+              r.top + r.height / 2,
+            );
+            return !!at && el.contains(at);
+          });
+          expect.soft(hit).toBe(true);
+        }
+      });
+    });

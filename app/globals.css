@@ -350,6 +350,9 @@ main {
 .install-banner {
   position: relative;
   display: flex;
+  /* Zoomed narrow screens: the button moves below rather than squeezing the
+     text (#46 final review). */
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   margin: 0 0 16px;
@@ -363,7 +366,7 @@ main {
   flex: none;
 }
 .install-banner-text {
-  flex: 1;
+  flex: 1 1 100px;
   min-width: 0;
 }
 .install-banner-text b {
