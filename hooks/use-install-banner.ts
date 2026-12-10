@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   installBannerKind,
+  isRecentDismissal,
   shouldTakeInstallEvent,
   type Standalone,
 } from '../lib/install-prompt';
@@ -18,9 +19,16 @@ export const installDismissKey = 'wwm-install-banner-dismissed';
 
 let held: InstallEvent | null = null;
 let installed = false;
+// A prompt whose result has not come yet. Document-wide, so a home entered
+// while waiting also waits and follows the result.
+let prompting = false;
 // Kept for this document even when storage refuses the write (#46 Q3).
 let dismissedInMemory: number | undefined;
-const onInstalled = new Set<() => void>();
+// Every mounted banner: hidden by appinstalled and by a prompt's result.
+const hiders = new Set<() => void>();
+const hideAll = () => {
+  for (const hide of hiders) hide();
+};
 
 function standalone(): Standalone {
   return {
@@ -43,22 +51,27 @@ if (typeof window !== 'undefined') {
   window.addEventListener('appinstalled', () => {
     installed = true;
     held = null;
-    for (const hide of onInstalled) hide();
+    hideAll();
   });
 }
 
-function readDismissedAt(): unknown {
-  let stored: number | undefined;
+function readStored(): number | undefined {
   try {
     const value = window.localStorage.getItem(installDismissKey);
-    if (value !== null) stored = Number(value);
+    return value === null ? undefined : Number(value);
   } catch {
     // Unreadable storage: only this document's memory counts.
+    return undefined;
   }
-  if (dismissedInMemory === undefined) return stored;
-  return stored !== undefined && stored > dismissedInMemory
-    ? stored
-    : dismissedInMemory;
+}
+
+// The latest of memory and storage that counts as closed at `now`; an
+// invalid stored value (future, NaN) must not hide a valid memory one.
+function dismissedAt(now: number) {
+  const valid = [dismissedInMemory, readStored()].filter((at) =>
+    isRecentDismissal(at, now),
+  );
+  return valid.length ? Math.max(...valid) : undefined;
 }
 
 function dismiss() {
@@ -74,27 +87,31 @@ export function useInstallBanner() {
   // Decided once when home mounts (a home entry). Polls, sheets and tab
   // switches re-render without deciding again, so an event that arrives on
   // this home waits for the next entry (#46 Q1).
-  const [kind, setKind] = useState(() =>
-    installBannerKind({
+  const [kind, setKind] = useState(() => {
+    const now = Date.now();
+    return installBannerKind({
       ua: navigator.userAgent,
       standalone: standalone(),
-      dismissedAt: readDismissedAt(),
-      now: Date.now(),
+      dismissedAt: dismissedAt(now),
+      now,
       hasEvent: held !== null,
-    }),
-  );
-  const [working, setWorking] = useState(false);
+    });
+  });
+  const [working, setWorking] = useState(prompting);
   useEffect(() => {
     const hide = () => setKind(null);
-    onInstalled.add(hide);
+    hiders.add(hide);
+    // appinstalled may have come between the first decision and this.
+    if (installed) hide();
     return () => {
-      onInstalled.delete(hide);
+      hiders.delete(hide);
     };
   }, []);
 
   async function install() {
     const event = held;
     held = null;
+    prompting = true;
     setWorking(true);
     try {
       if (!event) return;
@@ -105,7 +122,10 @@ export function useInstallBanner() {
     } catch {
       // A failed prompt is not a refusal: nothing is stored.
     } finally {
+      prompting = false;
+      // This home may be gone; the one shown now follows the result.
       setKind(null);
+      hideAll();
     }
   }
 

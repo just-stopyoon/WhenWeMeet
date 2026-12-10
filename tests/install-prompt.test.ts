@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   installBannerKind,
-  installDismissMs,
   shouldTakeInstallEvent,
   type InstallBannerInput,
 } from '../lib/install-prompt';
@@ -35,6 +34,8 @@ const ua = {
   windowsChrome:
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
 };
+// Independent of the product constant (#47 review 4).
+const fourteenDays = 14 * 24 * 60 * 60 * 1000;
 const browser = { displayMode: false, iosStandalone: false };
 const now = Date.UTC(2026, 11, 10, 3, 0, 0);
 const base: InstallBannerInput = {
@@ -144,7 +145,7 @@ void test('order: standalone wins over an Android event', () => {
 });
 
 void test('order: closed within 14 days wins over an Android event', () => {
-  assert.equal(kind({ dismissedAt: now - installDismissMs + 1 }), null);
+  assert.equal(kind({ dismissedAt: now - fourteenDays + 1 }), null);
 });
 
 void test('order: an in-app token wins over an Android event', () => {
@@ -155,8 +156,8 @@ void test('time: the 14-day window and closed times that do not count', () => {
   const cases: [unknown, 'android' | null, string][] = [
     [now + 1, 'android', 'future +1ms'],
     [now, null, 'now'],
-    [now - (installDismissMs - 1), null, '14 days - 1ms'],
-    [now - installDismissMs, 'android', 'exactly 14 days'],
+    [now - (fourteenDays - 1), null, '14 days - 1ms'],
+    [now - fourteenDays, 'android', 'exactly 14 days'],
     [NaN, 'android', 'NaN'],
     [Infinity, 'android', 'Infinity'],
     [-Infinity, 'android', '-Infinity'],

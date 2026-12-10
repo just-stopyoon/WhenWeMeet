@@ -43,18 +43,43 @@ type Fake = {
   // Fires a new cancelable event; returns its defaultPrevented.
   fire: () => boolean;
   prompts: number;
-  choose: (outcome: 'accepted' | 'dismissed') => void;
+  // Resolves the userChoice of the nth fired event (default: the last one).
+  choose: (outcome: 'accepted' | 'dismissed', nth?: number) => void;
+  choices: ((outcome: 'accepted' | 'dismissed') => void)[];
+  // How many times the app read a result's outcome: the app decides right
+  // after the read, in the same synchronous step.
+  outcomeReads: number;
+  installedFired: boolean;
 };
-type Setup = { standalone: boolean; block: '' | 'read' | 'write' };
+type Setup = {
+  standalone: boolean;
+  block: '' | 'read' | 'write';
+  // Stored "closed at" value put in place before storage is blocked.
+  preset?: string;
+  // Dispatch appinstalled as soon as the banner is inserted, before React
+  // runs the banner's effects.
+  installedOnBanner?: boolean;
+};
 
-function prepare({ standalone, block }: Setup) {
+function prepare({ standalone, block, preset, installedOnBanner }: Setup) {
   const fake: Fake = {
     prompts: 0,
-    choose: () => {},
+    outcomeReads: 0,
+    installedFired: false,
+    choices: [],
+    choose(outcome, nth) {
+      fake.choices[nth ?? fake.choices.length - 1](outcome);
+    },
     fire() {
-      let choose: Fake['choose'] = () => {};
-      const userChoice = new Promise<{ outcome: string }>(
-        (done) => (choose = (outcome) => done({ outcome })),
+      const userChoice = new Promise<{ outcome: string }>((done) =>
+        fake.choices.push((outcome) =>
+          done({
+            get outcome() {
+              fake.outcomeReads++;
+              return outcome;
+            },
+          }),
+        ),
       );
       const event = Object.assign(
         new Event('beforeinstallprompt', { cancelable: true }),
@@ -68,7 +93,6 @@ function prepare({ standalone, block }: Setup) {
           },
         },
       );
-      fake.choose = choose;
       window.dispatchEvent(event);
       return event.defaultPrevented;
     },
@@ -76,6 +100,15 @@ function prepare({ standalone, block }: Setup) {
   (window as unknown as { fakeInstall: Fake }).fakeInstall = fake;
   // The push prompt after a create would cover the screens.
   localStorage.setItem('wwm-push-prompt-later', '1');
+  if (preset !== undefined)
+    localStorage.setItem('wwm-install-banner-dismissed', preset);
+  if (installedOnBanner)
+    new MutationObserver((_, observer) => {
+      if (!document.querySelector('.install-banner')) return;
+      observer.disconnect();
+      fake.installedFired = true;
+      window.dispatchEvent(new Event('appinstalled'));
+    }).observe(document, { childList: true, subtree: true });
   if (standalone) {
     const original = window.matchMedia.bind(window);
     window.matchMedia = (query: string) => {
@@ -124,11 +157,17 @@ const prompts = (page: Page) =>
   page.evaluate(
     () => (window as unknown as { fakeInstall: Fake }).fakeInstall.prompts,
   );
-const choose = (page: Page, outcome: 'accepted' | 'dismissed') =>
+const choose = (page: Page, outcome: 'accepted' | 'dismissed', nth?: number) =>
   page.evaluate(
-    (o) => (window as unknown as { fakeInstall: Fake }).fakeInstall.choose(o),
-    outcome,
+    ([o, n]) =>
+      (window as unknown as { fakeInstall: Fake }).fakeInstall.choose(o, n),
+    [outcome, nth] as const,
   );
+const fake = <K extends keyof Fake>(page: Page, name: K) =>
+  page.evaluate(
+    (n) => (window as unknown as { fakeInstall: Fake }).fakeInstall[n],
+    name,
+  ) as Promise<Fake[K]>;
 const stored = (page: Page) =>
   page.evaluate((k) => {
     try {
@@ -274,9 +313,11 @@ test.describe('Android', () => {
     await home(page);
     expect(await fire(page)).toBe(true);
     await expect(banner(page)).toHaveCount(0);
-    // One poll.
-    const before = mock.gets;
-    await expect.poll(() => mock.gets, { timeout: 10_000 }).toBe(before + 1);
+    // One poll whose answer changes the screen, applied before the check.
+    mock.rooms = [{ ...room, title: '배너 모임 갱신' }];
+    await expect(page.getByText('배너 모임 갱신')).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(banner(page)).toHaveCount(0);
     // Settings sheet open and close.
     await page.getByRole('button', { name: '설정', exact: true }).click();
@@ -323,8 +364,11 @@ test.describe('Android', () => {
     await installButton(page).click();
     await expect.poll(() => prompts(page)).toBe(1);
     await choose(page, 'dismissed');
-    await expect(banner(page)).toHaveCount(0);
+    // Stored by the time the app has read the result (control for the late
+    // refusal test below).
+    await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
     expect(Number(await stored(page))).toBeGreaterThan(0);
+    await expect(banner(page)).toHaveCount(0);
     await openWithEvent(page);
     await expect(banner(page)).toHaveCount(0);
   });
@@ -351,8 +395,7 @@ test.describe('Android', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
     await expect(banner(page)).toHaveCount(0);
     await choose(page, 'dismissed');
-    // Let the late result settle before reading storage.
-    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+    await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
     expect(await stored(page)).toBeNull();
     // A new event in this document is not taken either.
     expect(await fire(page)).toBe(false);
@@ -383,12 +426,82 @@ test.describe('Android', () => {
     expect(Number(await stored(page))).toBeGreaterThan(0);
     await openWithEvent(page);
     await expect(banner(page)).toHaveCount(0);
-    await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
-      key,
-      Date.now() - 15 * day,
-    ] as const);
+    for (const [days, visible] of [
+      [13, false],
+      [15, true],
+    ] as const) {
+      await page.evaluate(([k, at]) => localStorage.setItem(k, String(at)), [
+        key,
+        Date.now() - days * day,
+      ] as const);
+      await openWithEvent(page);
+      await expect(banner(page)).toHaveCount(visible ? 1 : 0);
+    }
+  });
+
+  for (const [name, preset] of [
+    ['Infinity', 'Infinity'],
+    ['내일', String(Date.now() + day)],
+    ['NaN', 'NaN'],
+  ] as const)
+    test(`저장값이 ${name}이고 쓰기만 막혀도 X 뒤 그 문서에서는 숨김이 유지된다`, async ({
+      page,
+    }) => {
+      await mockMeeting(
+        page,
+        { gets: 0, user: '방장', rooms: [room] },
+        { block: 'write', preset },
+      );
+      await openWithEvent(page);
+      await expect(banner(page)).toBeVisible();
+      await closeButton(page).click();
+      await expect(banner(page)).toHaveCount(0);
+      expect(await fire(page)).toBe(true);
+      await reenter(page);
+      await expect(banner(page)).toHaveCount(0);
+    });
+
+  test('첫 판정 뒤 구독 전에 온 appinstalled도 그 홈의 배너를 숨긴다', async ({
+    page,
+  }) => {
+    let release = () => {};
+    const mock: Mock = {
+      gets: 0,
+      user: '방장',
+      rooms: [room],
+      hold: new Promise<void>((done) => (release = done)),
+    };
+    await mockMeeting(page, mock, { installedOnBanner: true });
+    await page.goto('/');
+    await expect.poll(() => mock.gets).toBe(1);
+    expect(await fire(page)).toBe(true);
+    release();
+    await home(page);
+    // Reached: the banner was inserted and appinstalled went out at once.
+    await expect.poll(() => fake(page, 'installedFired')).toBe(true);
+    await expect(banner(page)).toHaveCount(0);
+  });
+
+  test('설치 결과를 기다리는 중 다시 들어온 홈도 대기와 거절을 따른다', async ({
+    page,
+  }) => {
+    await mockMeeting(page, { gets: 0, user: '방장', rooms: [room] });
     await openWithEvent(page);
-    await expect(banner(page)).toBeVisible();
+    await installButton(page).click();
+    await expect.poll(() => prompts(page)).toBe(1);
+    // Leave home, take a new event, come back.
+    await create(page).click();
+    await expect(page.getByLabel('모임 이름', { exact: true })).toBeVisible();
+    expect(await fire(page)).toBe(true);
+    await page.getByRole('button', { name: '내 모임으로' }).click();
+    await home(page);
+    await expect(installButton(page)).toBeDisabled();
+    // The first event's refusal arrives.
+    await choose(page, 'dismissed', 0);
+    await expect.poll(() => fake(page, 'outcomeReads')).toBe(1);
+    expect(Number(await stored(page))).toBeGreaterThan(0);
+    await expect(banner(page)).toHaveCount(0);
+    expect(await prompts(page)).toBe(1);
   });
 
   for (const block of ['read', 'write'] as const)

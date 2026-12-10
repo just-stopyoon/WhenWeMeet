@@ -29,6 +29,20 @@ export const inAppTokens: readonly string[] = [
 const isStandalone = (s: Standalone) => s.displayMode || s.iosStandalone;
 const isInApp = (ua: string) => inAppTokens.some((token) => ua.includes(token));
 
+// Rule 2: a finite closed time within the last 14 days. Anything else
+// (future, NaN, ±Infinity, not a number, none) is not closed.
+export function isRecentDismissal(
+  dismissedAt: unknown,
+  now: number,
+): dismissedAt is number {
+  return (
+    typeof dismissedAt === 'number' &&
+    Number.isFinite(dismissedAt) &&
+    0 <= now - dismissedAt &&
+    now - dismissedAt < installDismissMs
+  );
+}
+
 // (가) Only these keep the event (preventDefault); everywhere else the
 // browser's own install UI stays as it is.
 export function shouldTakeInstallEvent(ua: string, standalone: Standalone) {
@@ -44,13 +58,7 @@ export function installBannerKind({
   hasEvent,
 }: InstallBannerInput): 'android' | null {
   if (isStandalone(standalone)) return null;
-  if (
-    typeof dismissedAt === 'number' &&
-    Number.isFinite(dismissedAt) &&
-    0 <= now - dismissedAt &&
-    now - dismissedAt < installDismissMs
-  )
-    return null;
+  if (isRecentDismissal(dismissedAt, now)) return null;
   if (isInApp(ua)) return null;
   if (ua.includes('Android') && hasEvent) return 'android';
   return null;
