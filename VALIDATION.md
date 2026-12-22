@@ -25,11 +25,18 @@
 - 최종 검수에서 CSS 폭 240 Android 배너가 464px로 길어져 "설치하기" 중앙이 하단 "새 모임 만들기"에 가리는 문제를 찾아, 좁을 때만 버튼을 글 아래 줄로 내렸습니다(360·430 기본 폭 배치는 같음).
 - 사람 화면 판정(2026-12-10)에서 배너 글이 어절 중간("추가해/보세요"가 아닌 "추가/해" 식)에서 줄바꿈되는 것을 보고, 배너 글에 `word-break: keep-all`만 더했습니다(`0d0aa42`). 다른 배치·문구는 그대로이고, 배너 e2e 부분 실행 84 passed, 위 176행 판정도 `0d0aa42`에서 다시 모두 통과했습니다. CSS 폭 240 Android 배너 높이는 163.5px로 바뀌지 않았습니다.
 
+### iPhone 13 사람 확인
+
+- 2026-12-22 사용자가 iPhone 13에서 직접 확인했습니다. 맥에서 띄운 LAN 서버(`http://192.168.0.101:8788`, `0d0aa42` 빌드, 격리 로컬 D1)를 열었고, 확인 목록은 `.utmp/lan/iphone-checklist.md`입니다.
+- Safari: S1 배너 표시·글자 잘림 없음 예, S2 공유 메뉴의 "홈 화면에 추가" 있음 예(공유 버튼은 "더보기" 안에 있었음), S3 홈 화면 앱에 배너 없음 예, S4 X 뒤 새로고침해도 배너 없음 예.
+- Chrome: C1–C4(배너 표시, 공유 메뉴의 "홈 화면에 추가", 홈 화면 앱에 배너 없음, X 뒤 새로고침) 모두 예.
+- Safari S5(내 계정 시트의 알림 미지원 줄): 줄이 보이지 않았습니다. 제품 결함이 아니라 시험 주소 때문입니다. http LAN 주소는 보안 컨텍스트가 아니어서 `crypto.subtle`이 없고, `lib/push-registration.ts`의 `verifiedKey`가 null이 되어 알림 상태가 `unsupported`보다 먼저 `nokey`로 정해져 줄을 숨깁니다. 서버 응답에는 `pushPublicKey`가 있었습니다.
+- S5 대조(맥, iPhone 13 설정, `PushManager` 제거): WebKit·Chromium 모두 http LAN 주소는 `isSecureContext` false·`crypto.subtle` 없음·줄 없음, `127.0.0.1`은 둘 다 true·새 문구 줄 있음이었습니다(`.utmp/s5-probe/check.cjs`, `results.txt`). 실제 iPhone에서 https로 본 것은 아니므로 iPhone의 S5는 미검증입니다.
+
 ### 미검증
 
-- 병합 전 사람 확인: iPhone 13 Safari·Chrome의 배너 표시, 공유 메뉴의 "홈 화면에 추가", 홈 화면 앱에서 배너 없음, X 뒤 새로고침, 알림 줄 문구는 아직 하지 않았습니다.
-- 배포 후 확인: Galaxy Chrome·Samsung Internet의 실제 설치 창과 설치 뒤 배너 없음, 카카오톡 Android 인앱에서 배너 없음.
-- 원격 CI, 인앱 UA 토큰의 실제 값, 실제 설치 창의 수락·거절 순서는 로컬에서 확인하지 않았습니다.
+- 배포 후 확인: iPhone Safari에서 운영 주소의 내 계정 시트 알림 줄 문구(S5, 2026-12-22 사용자 결정으로 옮김). Galaxy Chrome·Samsung Internet의 실제 설치 창과 설치 뒤 배너 없음, 카카오톡 Android 인앱에서 배너 없음.
+- 원격 CI는 PR #49에서 따로 봅니다. 인앱 UA 토큰의 실제 값, 실제 설치 창의 수락·거절 순서는 로컬에서 확인하지 않았습니다.
 
 ## 2026-12-09 CI 실패 trace의 세션 토큰 가림 (#44)
 
