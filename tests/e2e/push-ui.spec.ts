@@ -47,7 +47,7 @@ type PushControl = {
 };
 
 const unsupportedText =
-  'iPhone은 홈 화면에 추가한 앱에서 알림을 켤 수 있어요. 공유 → 홈 화면에 추가';
+  'iPhone은 홈 화면에 추가한 앱에서 알림을 켤 수 있어요. 공유 메뉴에서 ‘홈 화면에 추가’를 눌러 주세요.';
 const deniedText = '알림이 꺼져 있어요. 기기 설정에서 허용해 주세요.';
 const promptTitle = '알림을 켜면 내 차례가 왔을 때 알려 드려요';
 const offFailed = '알림을 끄지 못했어요. 다시 시도해 주세요.';

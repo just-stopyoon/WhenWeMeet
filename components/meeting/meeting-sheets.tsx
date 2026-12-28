@@ -1,4 +1,5 @@
 import type { RefObject } from 'react';
+import { iphoneAddPath } from '../../lib/install-prompt';
 import {
   ChevronRight,
   Copy,
@@ -61,8 +62,7 @@ type MeetingSheetsProps = {
   onCreateConfirm: () => void;
 };
 
-export const pushUnsupportedText =
-  'iPhone은 홈 화면에 추가한 앱에서 알림을 켤 수 있어요. 공유 → 홈 화면에 추가';
+export const pushUnsupportedText = `iPhone은 홈 화면에 추가한 앱에서 알림을 켤 수 있어요. ${iphoneAddPath}`;
 export const pushDeniedText =
   '알림이 꺼져 있어요. 기기 설정에서 허용해 주세요.';
 

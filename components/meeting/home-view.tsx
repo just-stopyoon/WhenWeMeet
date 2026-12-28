@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { CalendarDays, Check, ChevronRight, Plus } from 'lucide-react';
 import { labelDate, memberLabel, type Room } from '../../lib/meeting';
+import { InstallBanner } from './install-banner';
 import { AvatarStack, CTA, Heading } from './ui';
 
 type HomeViewProps = {
@@ -19,6 +21,7 @@ export function HomeView({
   onJoin,
   onCreate,
 }: HomeViewProps) {
+  const joinButton = useRef<HTMLButtonElement>(null);
   return (
     <>
       <main>
@@ -27,6 +30,7 @@ export function HomeView({
           title={`${user}님,\n우리 언제 만날까요?`}
           desc="흩어져 있던 약속을 한곳에 모았어요."
         />
+        <InstallBanner onClosed={() => joinButton.current?.focus()} />
         <div className="home-summary">
           <div>
             <span className="tag blue">다가오는 모임</span>
@@ -48,7 +52,7 @@ export function HomeView({
           <h2>
             내 모임 <span>{rooms.length}</span>
           </h2>
-          <button className="text-button" onClick={onJoin}>
+          <button ref={joinButton} className="text-button" onClick={onJoin}>
             코드로 참가 <ChevronRight size={15} />
           </button>
         </div>

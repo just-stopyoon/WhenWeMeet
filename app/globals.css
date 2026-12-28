@@ -346,6 +346,58 @@ main {
 .tip b {
   color: #6b7684;
 }
+/* #47 install banner: the tip card's grey, in the home flow (#46 Q1). */
+.install-banner {
+  position: relative;
+  display: flex;
+  /* Zoomed narrow screens: the button moves below rather than squeezing the
+     text (#46 final review). */
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 0 0 16px;
+  min-width: 0;
+  border: 0;
+  padding: 16px 40px 16px 16px;
+  background: #f9fafb;
+  border-radius: 15px;
+}
+.install-banner > .brand-mini {
+  flex: none;
+}
+.install-banner-text {
+  flex: 1 1 100px;
+  min-width: 0;
+  word-break: keep-all;
+}
+.install-banner-text b {
+  display: block;
+  font-size: 14px;
+  color: var(--text);
+}
+.install-banner-text p {
+  font-size: 13px;
+  color: #8b95a1;
+  margin-top: 3px;
+}
+.install-banner-action {
+  flex: none;
+  white-space: nowrap;
+  background: var(--blue);
+  color: #fff;
+  font-size: 13px;
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+.install-banner-action:disabled {
+  background: #a1c8fb;
+}
+.install-banner-close {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  color: #8b95a1;
+}
 .bottom-action {
   position: fixed;
   bottom: 0;
